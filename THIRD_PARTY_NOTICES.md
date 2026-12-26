@@ -27,14 +27,17 @@ The review also considered the [native app](https://github.com/sibingsong/Window
 
 ## npm packages
 
-The table records the direct dependencies declared in [package.json](package.json). Links point to version-specific registry metadata.
+The table includes the development tools added after the fb37fbd review. It lists the direct dependencies declared in [package.json](package.json). Links point to version-specific registry metadata.
 
 | Package | Role | Declared license | Attribution or installed notice |
 | --- | --- | --- | --- |
 | [@raycast/api 2.18.1](https://registry.npmjs.org/@raycast/api/2.18.1) | Raycast API and build tooling | MIT | Raycast Technologies Ltd., as listed in the package metadata |
+| [@raycast/eslint-config 2.2.0](https://registry.npmjs.org/@raycast/eslint-config/2.2.0) | Development lint rules | MIT | Raycast Technologies Ltd. |
+| [eslint 10.17.0](https://registry.npmjs.org/eslint/10.17.0) | Development linter | MIT | See `node_modules/eslint/LICENSE` |
+| [prettier 3.8.3](https://registry.npmjs.org/prettier/3.8.3) | Development formatter | MIT | See `node_modules/prettier/LICENSE` |
 | [@types/node 26.6.5](https://registry.npmjs.org/@types/node/26.6.5) | Development type declarations | MIT | Microsoft Corporation, see `node_modules/@types/node/LICENSE` |
 | [typescript 5.9.3](https://registry.npmjs.org/typescript/5.9.3) | Development compiler | Apache-2.0 | Microsoft Corp., see `node_modules/typescript/LICENSE.txt` and `ThirdPartyNoticeText.txt` |
 
-The [lockfile](package-lock.json) records versions, integrity values and declared licenses. Excluding the project root, the reviewed lockfile had 164 entries across development, runtime and platform-specific packages. The declarations were MIT (142), ISC (10), Apache-2.0 (7), MIT OR CC0-1.0 (3) and BlueOak-1.0.0 (2).
+The [lockfile](package-lock.json) records versions, integrity values and declared licenses. Excluding the project root, the [fb37fbd lockfile](https://github.com/sibingsong/windowcycle-raycast/blob/fb37fbd/package-lock.json) had 164 entries across development, runtime and platform-specific packages. The declarations were MIT (142), ISC (10), Apache-2.0 (7), MIT OR CC0-1.0 (3) and BlueOak-1.0.0 (2).
 
 The inspected distribution source map listed only `src/next.ts` and `src/cycle.ts`. Both matched the reviewed sources. The bundled icon matched `assets/icon.png`. The source repository excludes `node_modules`. A source map and license metadata alone cannot identify all embedded third-party material. Before distributing a new build, inspect the actual files and preserve applicable copyright, license and notice texts for material included in that build.

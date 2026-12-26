@@ -12,7 +12,20 @@ Choose an unused hotkey in Raycast Settings → Extensions. Avoid binding the sa
 
 ## Local development
 
-Use macOS, Raycast, Node.js 22.22.2 or newer and npm. Install dependencies with `npm ci`. Run `npm run typecheck` for a static TypeScript check. When ready for manual testing, use `npm run dev` to load the command into Raycast. The development name is `windowcycle`. Loading another extension under the same name may replace a local development copy.
+Use macOS, Raycast, Node.js 22.22.2 or newer and npm. Run `npm ci` to install the locked dependencies.
+
+| Command | Purpose |
+| --- | --- |
+| `npm run check` | Run local lint, type checking, tests and a distribution build without publishing. |
+| `npm run lint:local` | Run ESLint and Prettier directly without querying the Raycast author directory. |
+| `npm run lint` | Run the full Raycast checks, including online author validation. |
+| `npm run fix-lint` | Apply automatic lint fixes and run full validation. |
+| `npm test` | Run the simulated window-switching regression tests. |
+| `npm run build` | Build for distribution without opening a Store submission. |
+
+The manifest currently uses the GitHub handle `sibingsong` as a development placeholder. Before submission, set `author` to the maintainer's registered Raycast username and run `npm run lint`. A successful local check alone does not establish Store readiness.
+
+When ready for manual testing, use `npm run dev` to load the command into Raycast. The development name is `windowcycle`. Loading another extension under the same name may replace a local development copy.
 
 ## Permissions and privacy
 
