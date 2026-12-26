@@ -25,6 +25,12 @@ The coordinator separately compared the new TypeScript and embedded JXA with [Al
 
 The longest contiguous match with the previous extension was part of a Raycast import declaration. No substantial verbatim passage was identified in the compared files.
 
-## Full-screen navigation revision
+## Historical stepwise navigation revision
 
 The same implementation agent continued in its original isolated conversation. The coordinator supplied observations from local tests of Core Graphics, SkyLight Space membership and macOS keyboard navigation. The revision uses each window’s existing Space membership and the system’s Move Left/Right a Space shortcuts. Neither the legacy extension nor the native application supplies window references or handles navigation for this implementation. No third-party implementation was provided to the agent.
+
+## Direct window activation revision
+
+The implementation agent continued in the same conversation. The coordinator, who had previously seen other implementations, supplied local Apple SDK symbol names, interface observations from arm64 macOS, and runtime findings from the current machine. The coordinator also explained the distinction between a process-local accessibility element index and a window-server ID. This is a record of the development process, not a legal independence guarantee.
+
+The direct path uses the HIServices functions _AXUIElementGetData, _AXUIElementCreateWithDataAndPid and _AXUIElementGetWindow. The type is obtained from a live focused window. The solution involves a bounded accessibility index search but does not construct a remote token. The earlier comparison and statements about not searching indices apply only to the revision reviewed at that time.

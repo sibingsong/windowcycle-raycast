@@ -20,9 +20,9 @@ Raycast needs Accessibility access and permission to automate System Events. mac
 
 ## Moving between full-screen windows
 
-Enable the default **Move left a space** and **Move right a space** shortcuts (Control + Left/Right) in System Settings → Keyboard → Keyboard Shortcuts → Mission Control. WindowCycle looks up the destination and uses these macOS shortcuts one step at a time. Intermediate desktops are visible during navigation. Adjacent Spaces are fastest. Wait for the transition to finish before invoking another command.
+The command looks up the target window and asks macOS to focus it directly. No Control + Left/Right shortcuts are sent. macOS may still animate the transition. Looking up windows in long-running apps can take a few seconds. If the target cannot be resolved, the command stops without navigating through other desktops.
 
-Cross-display navigation and routes longer than eight steps are unsupported. If a shortcut is disabled or remapped, or the destination changes during navigation, the command may stop before arrival. Normal desktop windows require an Accessibility match.
+The two full-screen windows must be on the same display. Normal desktop windows require an Accessibility match. Some apps may omit windows from Accessibility or prevent activation.
 
 ## Compatibility and release status
 

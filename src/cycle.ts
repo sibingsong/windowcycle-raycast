@@ -1,39 +1,90 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { getFrontmostApplication, showHUD } from "@raycast/api";
+import { closeMainWindow, getFrontmostApplication, showHUD } from "@raycast/api";
 
 const execFileAsync = promisify(execFile);
 
-// JXA combines public window metadata with existing Space metadata. Native
-// Control+Arrow navigation changes Spaces; SkyLight targets a window only
-// after its existing Space becomes current. AX identifies focused windows.
+// JXA combines public window metadata with existing Space metadata. AX
+// references target a selected window directly, including across Spaces.
 const cycleScript = String.raw`
 function run(argv) {
   var bundleID = argv[0];
   var systemEvents = Application("System Events");
-  function targetProcess() {
+  function frontmostInfo() {
     try {
-      var matches = systemEvents.processes.whose({bundleIdentifier: bundleID})();
-      if (matches.length !== 1 || !matches[0].frontmost()) return null;
-      return matches[0];
-    } catch (e) {
-      if (/(-1743|not authorized|not allowed)/i.test(String(e))) return "AUTOMATION_DENIED";
-      return null;
+      var app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+      if (!app) return null;
+      return {
+        bundleID: ObjC.unwrap(app.bundleIdentifier),
+        pid: Number(ObjC.unwrap(app.processIdentifier)),
+      };
+    } catch (e) { return null; }
+  }
+  ObjC.import("AppKit");
+  ObjC.import("ApplicationServices");
+  ObjC.import("CoreFoundation");
+  function pumpRunLoop(seconds) {
+    var deadline = Date.now() + seconds * 1000;
+    while (Date.now() < deadline) {
+      $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.05));
     }
   }
-  var process = targetProcess();
-  if (process === "AUTOMATION_DENIED") return "AUTOMATION_DENIED";
-  if (!process) return "APP_CHANGED";
-  var pid = process.unixId();
-
-  ObjC.import("AppKit");
+  var active = frontmostInfo();
+  if (!active) return "APP_CHANGED";
+  var raycastWasFrontmost = active.bundleID === "com.raycast.macos";
+  var needsForegroundRecovery = false;
+  var targetRunningApplication = null;
+  var pid;
+  if (active.bundleID !== bundleID) {
+    if (!raycastWasFrontmost) return "APP_CHANGED";
+    var handoffDeadline = Date.now() + 1200;
+    while (Date.now() < handoffDeadline) {
+      pumpRunLoop(0.05);
+      active = frontmostInfo();
+      if (!active) return "APP_CHANGED";
+      if (active.bundleID === bundleID) break;
+      if (active.bundleID !== "com.raycast.macos") return "APP_CHANGED";
+    }
+    if (active && active.bundleID === bundleID) {
+      pid = active.pid;
+      targetRunningApplication = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+    } else {
+      var matches = $.NSRunningApplication.runningApplicationsWithBundleIdentifier($(bundleID));
+      if (!matches || Number(matches.count) !== 1) return "APP_CHANGED";
+      targetRunningApplication = matches.objectAtIndex(0);
+      pid = Number(ObjC.unwrap(targetRunningApplication.processIdentifier));
+      needsForegroundRecovery = true;
+    }
+  } else {
+    pid = active.pid;
+    targetRunningApplication = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+  }
+  function isTargetFrontmost() {
+    var current = frontmostInfo();
+    return Boolean(current && current.bundleID === bundleID && current.pid === pid);
+  }
+  function isRaycastFrontmost() {
+    var current = frontmostInfo();
+    return Boolean(current && current.bundleID === "com.raycast.macos");
+  }
+  var processes;
+  try {
+    processes = systemEvents.processes.whose({bundleIdentifier: bundleID})();
+  } catch (e) {
+    if (/(-1743|not authorized|not allowed)/i.test(String(e))) return "AUTOMATION_DENIED";
+    return "APP_CHANGED";
+  }
+  if (processes.length !== 1) return "APP_CHANGED";
+  var process = processes[0];
   function loadSkyLight() {
     var bundle = $.NSBundle.bundleWithPath("/System/Library/PrivateFrameworks/SkyLight.framework");
     if (!bundle || !bundle.load) return false;
     ObjC.bindFunction("SLSMainConnectionID", ["int", []]);
     ObjC.bindFunction("SLSCopyManagedDisplaySpaces", ["id", ["int"]]);
     ObjC.bindFunction("SLSCopySpacesForWindows", ["id", ["int", "int", "id"]]);
-    ObjC.bindFunction("SLSSetFrontWindow", ["int", ["int", "int"]]);
+    ObjC.bindFunction("_AXUIElementGetData", ["int", ["id", "id *", "unsigned int *"]]);
+    ObjC.bindFunction("_AXUIElementCreateWithDataAndPid", ["id", ["id", "unsigned int", "int", "int"]]);
+    ObjC.bindFunction("_AXUIElementGetWindow", ["int", ["id", "unsigned int *"]]);
     return true;
   }
   function asArray(ref) {
@@ -245,127 +296,134 @@ function run(argv) {
     return null;
   }
 
-  // Check the app again immediately before activating a window so stale
-  // frontmost-app information can never target another app.
-  process = targetProcess();
-  if (process === "AUTOMATION_DENIED") return "AUTOMATION_DENIED";
-  if (!process || process.unixId() !== pid) return "APP_CHANGED";
+  if (needsForegroundRecovery) {
+    // Raycast can remain the system frontmost app after its window is closed.
+    // Recover only when the intended app already owns a visible standard
+    // window on its display's current Space and Raycast still owns focus.
+    if (!isRaycastFrontmost()) return "APP_CHANGED";
+    var sourceWindow = candidates[focusedIndex];
+    var sourceDisplay = sourceWindow && displaySpaces.filter(function(display) {
+      return String(display["Display Identifier"]) === sourceWindow.displayID;
+    })[0];
+    var sourceAX = null;
+    var sourceAXIsStandard = false;
+    if (sourceWindow) {
+      var sourceAppElement = $.AXUIElementCreateApplication(pid);
+      var sourceFocusedOut = Ref();
+      if ($.AXUIElementCopyAttributeValue(sourceAppElement, $("AXFocusedWindow"), sourceFocusedOut) === 0 && sourceFocusedOut[0]) {
+        var sourceFocusedElement = ObjC.castRefToObject(sourceFocusedOut[0]);
+        var sourceWindowIDOut = Ref();
+        if ($._AXUIElementGetWindow(sourceFocusedElement, sourceWindowIDOut) === 0 &&
+            Number(sourceWindowIDOut[0]) === sourceWindow.id) {
+          function sourceAXValue(attribute) {
+            var valueOut = Ref();
+            if ($.AXUIElementCopyAttributeValue(sourceFocusedElement, $(attribute), valueOut) !== 0 || !valueOut[0]) return null;
+            return ObjC.unwrap(ObjC.castRefToObject(valueOut[0]));
+          }
+          sourceAXIsStandard = sourceAXValue("AXRole") === "AXWindow" &&
+            sourceAXValue("AXSubrole") === "AXStandardWindow" && sourceAXValue("AXMinimized") === false;
+          sourceAX = sourceFocusedElement;
+        }
+      }
+    }
+    if (!sourceWindow || !sourceAX || !sourceAXIsStandard || !sourceWindow.onscreen || !sourceDisplay ||
+        Number(sourceDisplay["Current Space"].ManagedSpaceID) !== Number(sourceWindow.spaceID) ||
+        frontWindowID() !== sourceWindow.id) return "APP_CHANGED";
+    targetRunningApplication.activateWithOptions(0);
+    var activationDeadline = Date.now() + 1200;
+    while (Date.now() < activationDeadline) {
+      pumpRunLoop(0.05);
+      active = frontmostInfo();
+      if (active && active.bundleID === bundleID && active.pid === pid) break;
+      if (!active || active.bundleID !== "com.raycast.macos") return "APP_CHANGED";
+    }
+    if (!isTargetFrontmost()) return "APP_CHANGED";
+    needsForegroundRecovery = false;
+  }
+
+  // Check the app again immediately before creating and raising an AX ref so
+  // stale frontmost-app information can never target another app.
+  if (!isTargetFrontmost()) return "APP_CHANGED";
   try {
     var targetDisplay = displaySpaces.filter(function(display) {
       return String(display["Display Identifier"]) === target.displayID;
     })[0];
-    if (!targetDisplay) return "SPACE_LIST_FAILED";
     var activeWindow = candidates[focusedIndex];
-    if (!activeWindow || activeWindow.displayID !== target.displayID) return "CROSS_DISPLAY_UNSUPPORTED";
-    var currentSpace = Number(targetDisplay["Current Space"].ManagedSpaceID);
+    if (!targetDisplay || !activeWindow || activeWindow.displayID !== target.displayID) {
+      return "CROSS_DISPLAY_UNSUPPORTED";
+    }
     var targetSpace = Number(target.spaceID);
-    var startedInTargetSpace = currentSpace === targetSpace;
-    var displaySpaceList = targetDisplay.Spaces || [];
-    var currentSpaceIndex = displaySpaceList.findIndex(function(space) {
-      return Number(space.ManagedSpaceID) === currentSpace;
-    });
-    var targetSpaceIndex = displaySpaceList.findIndex(function(space) {
-      return Number(space.ManagedSpaceID) === targetSpace;
-    });
-    if (currentSpaceIndex < 0 || targetSpaceIndex < 0) return "SPACE_LIST_FAILED";
-    if (currentSpace !== targetSpace) {
-      var preferences = $.NSUserDefaults.standardUserDefaults
-        .persistentDomainForName("com.apple.symbolichotkeys");
-      var hotkeys = preferences && ObjC.deepUnwrap(preferences).AppleSymbolicHotKeys;
-      if (!hotkeys) return "SPACE_HOTKEY_UNAVAILABLE";
-      function expectedSpaceHotkey(id, arrowCode) {
-        var entry = hotkeys[String(id)];
-        var params = entry && entry.value && entry.value.parameters;
-        if (!entry || Number(entry.enabled) !== 1) return false;
-        // macOS commonly stores only the enabled flag for default shortcuts.
-        // If customized parameters are present, require the expected arrow
-        // key and Control modifier (NSEventModifierFlagControl = 262144).
-        return !params || (Number(params[1]) === arrowCode && Number(params[2]) === 262144);
+    var sameSpace = Number(targetDisplay["Current Space"].ManagedSpaceID) === targetSpace;
+    var appElement = $.AXUIElementCreateApplication(pid);
+    function axValue(element, attribute) {
+      var valueOut = Ref();
+      if ($.AXUIElementCopyAttributeValue(element, $(attribute), valueOut) !== 0 || !valueOut[0]) return null;
+      return ObjC.unwrap(ObjC.castRefToObject(valueOut[0]));
+    }
+    var targetElement = target.axObject || null;
+    if (!sameSpace || !targetElement) {
+      // AX element indices are distinct from CGWindowIDs. Generate short-lived
+      // references from the target PID's focused-window data type, then accept
+      // only the candidate that resolves back to the exact server window ID.
+      var focusedOut = Ref();
+      if ($.AXUIElementCopyAttributeValue(appElement, $("AXFocusedWindow"), focusedOut) !== 0 || !focusedOut[0]) {
+        return "FOCUS_FAILED";
       }
-      if (!expectedSpaceHotkey(79, 123) || !expectedSpaceHotkey(81, 124)) {
-        return "SPACE_HOTKEY_CUSTOMIZED";
+      var focusedElement = ObjC.castRefToObject(focusedOut[0]);
+      var seedDataOut = Ref();
+      var seedTypeOut = Ref();
+      if ($._AXUIElementGetData(focusedElement, seedDataOut, seedTypeOut) !== 0 ||
+          !seedDataOut[0] || Number(seedDataOut[0].length) !== 8) {
+        return "FOCUS_FAILED";
       }
-      var direction = targetSpaceIndex > currentSpaceIndex ? 1 : -1;
-      var numberOfSteps = Math.abs(targetSpaceIndex - currentSpaceIndex);
-      if (numberOfSteps > 8) return "SPACE_DISTANCE_UNSUPPORTED";
-      for (var nav = 0; nav < numberOfSteps; nav++) {
-        var beforeDisplays = asArray($.SLSCopyManagedDisplaySpaces(connectionID));
-        var beforeDisplay = beforeDisplays.filter(function(display) {
-          return String(display["Display Identifier"]) === target.displayID;
-        })[0];
-        if (!beforeDisplay) return "SPACE_LIST_FAILED";
-        var beforeSpaces = beforeDisplay.Spaces || [];
-        if (beforeSpaces.length !== displaySpaceList.length ||
-            Number(beforeDisplay["Current Space"].ManagedSpaceID) !== currentSpace ||
-            Number(beforeSpaces[targetSpaceIndex].ManagedSpaceID) !== targetSpace) {
-          return "SPACE_ORDER_CHANGED";
-        }
-        var expectedIndex = currentSpaceIndex + direction;
-        var expectedSpaceID = Number(beforeSpaces[expectedIndex].ManagedSpaceID);
-        try {
-          systemEvents.keyCode(direction > 0 ? 124 : 123, {using: "control down"});
-        } catch (e) {
-          if (/(-1743|not authorized|not allowed)/i.test(String(e))) return "AUTOMATION_DENIED";
-          return "SPACE_SWITCH_FAILED";
-        }
-        var moved = false;
-        for (var wait = 0; wait < 25; wait++) {
-          var currentDisplays = asArray($.SLSCopyManagedDisplaySpaces(connectionID));
-          var currentDisplayState = currentDisplays.filter(function(display) {
-            return String(display["Display Identifier"]) === target.displayID;
-          })[0];
-          if (!currentDisplayState) return "SPACE_LIST_FAILED";
-          var observedSpaceID = Number(currentDisplayState["Current Space"].ManagedSpaceID);
-          if (observedSpaceID === expectedSpaceID) {
-            moved = true;
-            currentSpace = observedSpaceID;
-            currentSpaceIndex = expectedIndex;
-            targetDisplay = currentDisplayState;
-            displaySpaceList = currentDisplayState.Spaces || displaySpaceList;
+      var seedType = Number(seedTypeOut[0]);
+      var lookupDeadline = Date.now() + 4000;
+      targetElement = null;
+      for (var elementIndex = 1; elementIndex <= 25000 && Date.now() < lookupDeadline; elementIndex++) {
+        var targetBytes = $.NSMutableData.dataWithLength(8);
+        $.NSNumber.numberWithUnsignedLongLong(elementIndex).getValue(targetBytes.mutableBytes);
+        if (Number(targetBytes.length) !== 8) return "WINDOW_REFERENCE_FAILED";
+        var possibleElement = $._AXUIElementCreateWithDataAndPid(targetBytes, seedType, pid, 0);
+        if (!possibleElement) continue;
+        var resolvedWindowID = Ref();
+        if ($._AXUIElementGetWindow(possibleElement, resolvedWindowID) === 0 &&
+            Number(resolvedWindowID[0]) === target.id) {
+          // A window can have child AX elements with the same server ID. Keep
+          // scanning until the reference is the actual standard window.
+          var possibleMinimized = axValue(possibleElement, "AXMinimized");
+          if (axValue(possibleElement, "AXRole") === "AXWindow" &&
+              axValue(possibleElement, "AXSubrole") === "AXStandardWindow" &&
+              possibleMinimized === false) {
+            targetElement = possibleElement;
             break;
           }
-          if (observedSpaceID !== currentSpace) return "SPACE_ORDER_CHANGED";
-          $.NSThread.sleepForTimeInterval(0.08);
         }
-        if (!moved) return "SPACE_SWITCH_FAILED";
-        // Let Mission Control finish the transition before the next key or
-        // foreground-app check. Intermediate Spaces may foreground other apps.
-        $.NSThread.sleepForTimeInterval(0.25);
-        var settledDisplays = asArray($.SLSCopyManagedDisplaySpaces(connectionID));
-        var settledDisplay = settledDisplays.filter(function(display) {
-          return String(display["Display Identifier"]) === target.displayID;
-        })[0];
-        if (!settledDisplay || Number(settledDisplay["Current Space"].ManagedSpaceID) !== currentSpace) {
-          return "SPACE_ORDER_CHANGED";
-        }
-        targetDisplay = settledDisplay;
-        displaySpaceList = settledDisplay.Spaces || displaySpaceList;
       }
+      if (!targetElement) return "WINDOW_REFERENCE_FAILED";
     }
 
-    process = targetProcess();
-    if (process === "AUTOMATION_DENIED") return "AUTOMATION_DENIED";
-    if (!process || process.unixId() !== pid) return "APP_CHANGED";
-    if (target.axObject) {
-      try { target.axObject.actions.byName("AXRaise").perform(); } catch (e) {}
+    // Same-Space windows already in AXWindows use the fast accessibility path.
+    // Off-Space references are explicitly made main before raising.
+    if (!sameSpace && targetElement) {
+      if (!isTargetFrontmost()) return "APP_CHANGED";
+      $.AXUIElementSetAttributeValue(targetElement, $("AXMain"), $.kCFBooleanTrue);
     }
-    // AXRaise is preferred when a window is exposed. The private fallback is
-    // window-targeted and does not change Space membership or visibility.
-    if (frontWindowID() !== target.id && startedInTargetSpace) {
-      process = targetProcess();
-      if (process === "AUTOMATION_DENIED") return "AUTOMATION_DENIED";
-      if (!process || process.unixId() !== pid) return "APP_CHANGED";
-      $.SLSSetFrontWindow($.SLSMainConnectionID(), target.id);
+    if (!isTargetFrontmost()) return "APP_CHANGED";
+    if (target.axObject && sameSpace) {
+      try { target.axObject.actions.byName("AXRaise").perform(); } catch (e) { return "FOCUS_FAILED"; }
+    } else if ($.AXUIElementPerformAction(targetElement, $("AXRaise")) !== 0) {
+      return "FOCUS_FAILED";
     }
-    if (!startedInTargetSpace && frontWindowID() !== target.id) return "FOCUS_FAILED";
 
-    // The private function's return value does not confirm a Space transition.
-    // Poll only this target for a short bounded interval, then fail closed.
-    for (var attempt = 0; attempt < 5; attempt++) {
-      process = targetProcess();
-      if (process === "AUTOMATION_DENIED") return "AUTOMATION_DENIED";
-      if (!process || process.unixId() !== pid) return "APP_CHANGED";
-      if (frontWindowID() === target.id) return "OK";
+    // Confirm both AX focus and server visibility for the exact target ID.
+    for (var attempt = 0; attempt < 23; attempt++) {
+      if (!isTargetFrontmost()) return "APP_CHANGED";
+      var focusedAgainOut = Ref();
+      if ($.AXUIElementCopyAttributeValue(appElement, $("AXFocusedWindow"), focusedAgainOut) === 0 && focusedAgainOut[0]) {
+        var focusedAgainID = Ref();
+        if ($._AXUIElementGetWindow(ObjC.castRefToObject(focusedAgainOut[0]), focusedAgainID) === 0 &&
+            Number(focusedAgainID[0]) === target.id && frontWindowID() === target.id) return "OK";
+      }
       $.NSThread.sleepForTimeInterval(0.08);
     }
     return "FOCUS_FAILED";
@@ -382,6 +440,7 @@ export async function cycleWindows(): Promise<void> {
       await showHUD("Could not identify the frontmost app");
       return;
     }
+    await closeMainWindow();
     const { stdout } = await execFileAsync(
       "/usr/bin/osascript",
       ["-l", "JavaScript", "-e", cycleScript, frontmost.bundleId],
@@ -402,16 +461,10 @@ export async function cycleWindows(): Promise<void> {
       await showHUD("Allow WindowCycle to control System Events in Privacy & Security");
     } else if (result === "SPACE_API_UNAVAILABLE" || result === "SPACE_LIST_FAILED") {
       await showHUD("Could not read the app's Spaces");
-    } else if (result === "SPACE_SWITCH_FAILED") {
-      await showHUD("Could not switch to the selected window's Space");
+    } else if (result === "WINDOW_REFERENCE_FAILED") {
+      await showHUD("Could not resolve the selected window safely");
     } else if (result === "CROSS_DISPLAY_UNSUPPORTED") {
       await showHUD("Window is on another display; move to that display first");
-    } else if (result === "SPACE_HOTKEY_UNAVAILABLE" || result === "SPACE_HOTKEY_CUSTOMIZED") {
-      await showHUD("Enable the default Control Arrow Space shortcuts");
-    } else if (result === "SPACE_DISTANCE_UNSUPPORTED") {
-      await showHUD("Selected window is too many Spaces away");
-    } else if (result === "SPACE_ORDER_CHANGED") {
-      await showHUD("Spaces changed during switching; try again");
     }
   } catch {
     await showHUD("Window switching failed; check Accessibility access");
