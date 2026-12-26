@@ -377,6 +377,19 @@ function run(argv) {
         return "FOCUS_FAILED";
       }
       var seedType = Number(seedTypeOut[0]);
+      function elementIndexFromData(data) {
+        if (!data || Number(data.length) !== 8) return -1;
+        var encoded = ObjC.unwrap(data.base64EncodedStringWithOptions(0));
+        if (typeof encoded !== "string" || encoded.length !== 12 || encoded.slice(3) !== "AAAAAAAA=") return -1;
+        var alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        var first = alphabet.indexOf(encoded.charAt(0));
+        var second = alphabet.indexOf(encoded.charAt(1));
+        var third = alphabet.indexOf(encoded.charAt(2));
+        if (first < 0 || second < 0 || third < 0 || (third & 3) !== 0) return -1;
+        var byte0 = (first << 2) | (second >> 4);
+        var byte1 = ((second & 15) << 4) | (third >> 2);
+        return byte0 + byte1 * 256;
+      }
       function resolveElementIndex(elementIndex) {
         var targetBytes = $.NSMutableData.dataWithLength(8);
         $.NSNumber.numberWithUnsignedLongLong(elementIndex).getValue(targetBytes.mutableBytes);
@@ -401,10 +414,62 @@ function run(argv) {
         if (targetElement) targetElementIndex = cachedWindowIndex;
       }
       var lookupDeadline = Date.now() + 4000;
-      for (var elementIndex = 1; !targetElement && elementIndex <= 25000 && Date.now() < lookupDeadline; elementIndex++) {
-        if (cachedWindowIndex > 1024 && elementIndex === cachedWindowIndex) continue;
+      var triedIndices = {};
+      if (cachedWindowIndex > 1024) triedIndices[cachedWindowIndex] = true;
+      function tryIndex(elementIndex) {
+        if (targetElement || Date.now() >= lookupDeadline || elementIndex < 1 || elementIndex > 25000 || triedIndices[elementIndex]) return;
+        triedIndices[elementIndex] = true;
         targetElement = resolveElementIndex(elementIndex);
         if (targetElement) targetElementIndex = elementIndex;
+      }
+      // Keep the short low-index path first; it handles many apps quickly.
+      for (var lowIndex = 1; lowIndex <= 128 && !targetElement && Date.now() < lookupDeadline; lowIndex++) {
+        tryIndex(lowIndex);
+      }
+      if (!targetElement && Date.now() < lookupDeadline) {
+        var contextIndices = [];
+        function rememberElementIndex(element) {
+          if (!element) return;
+          try {
+            var dataOut = Ref();
+            var dataTypeOut = Ref();
+            if ($._AXUIElementGetData(element, dataOut, dataTypeOut) !== 0) return;
+            var index = elementIndexFromData(dataOut[0]);
+            if (index > 0 && index <= 25000 && contextIndices.indexOf(index) < 0) contextIndices.push(index);
+          } catch (e) {}
+        }
+        if (bundleID === "com.google.Chrome") {
+          rememberElementIndex(focusedElement);
+          try {
+            var focusedUIOut = Ref();
+            if ($.AXUIElementCopyAttributeValue(appElement, $("AXFocusedUIElement"), focusedUIOut) === 0 && focusedUIOut[0]) {
+              rememberElementIndex(ObjC.castRefToObject(focusedUIOut[0]));
+            }
+          } catch (e) {}
+          ["AXCloseButton", "AXMinimizeButton", "AXZoomButton"].forEach(function(attribute) {
+            try {
+              var controlOut = Ref();
+              if ($.AXUIElementCopyAttributeValue(focusedElement, $(attribute), controlOut) === 0 && controlOut[0]) {
+                rememberElementIndex(ObjC.castRefToObject(controlOut[0]));
+              }
+            } catch (e) {}
+          });
+        }
+        for (var distance = 0; distance <= 192 && !targetElement && Date.now() < lookupDeadline; distance++) {
+          for (var centerIndex = 0; centerIndex < contextIndices.length && !targetElement; centerIndex++) {
+            var center = contextIndices[centerIndex];
+            if (distance === 0) {
+              tryIndex(center);
+            } else {
+              tryIndex(center + distance);
+              tryIndex(center - distance);
+            }
+          }
+        }
+      }
+      // Complete the bounded fallback when locality hints did not find a match.
+      for (var elementIndex = 129; !targetElement && elementIndex <= 25000 && Date.now() < lookupDeadline; elementIndex++) {
+        tryIndex(elementIndex);
       }
       if (!targetElement) return "WINDOW_REFERENCE_FAILED";
     }
