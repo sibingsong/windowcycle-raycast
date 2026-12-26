@@ -28,4 +28,4 @@ The two full-screen windows must be on the same display. Normal desktop windows 
 
 The cross-Space path uses an undocumented macOS interface. Its availability and behavior can change between releases. See the [validation record](VALIDATION.md) for version-specific test results. See the [manual acceptance checklist](SPEC.md) and [implementation notes](DESIGN.md).
 
-This repository is private in npm metadata and grants no project license. It is not ready for the Raycast Store. Review [provenance](PROVENANCE.md), permissions, distribution terms, the author handle and the [Store requirements](https://developers.raycast.com/basics/prepare-an-extension-for-store) before submission.
+The npm manifest marks the project as private and `UNLICENSED`. No project license is granted. See the [implementation record](PROVENANCE.md) and [third-party sources and notices](THIRD_PARTY_NOTICES.md) for the scope of the review. Before submitting to the Raycast Store, review distribution rights, permissions, the author handle and the [Store requirements](https://developers.raycast.com/basics/prepare-an-extension-for-store).

@@ -1,36 +1,49 @@
-# Implementation record
+# WindowCycle implementation record
 
-## Scope
+This record covers the Raycast extension through [fb37fbd](https://github.com/sibingsong/windowcycle-raycast/tree/fb37fbdc8a6735ba94292f04d31f616c5b9ff9ea). It does not cover the licensing of the native WindowCycle app, earlier prototypes or their releases. See [third-party sources and notices](THIRD_PARTY_NOTICES.md) for the materials reviewed and their terms.
 
-This repository starts with a new macOS Raycast extension. It does not contain the native app or any earlier extension history. The behavior to reproduce is described in [SPEC.md](SPEC.md). The feature goals came from prior experience with window switching.
+## Who supplied what
 
-## Separation of work
+The coordinator had seen the earlier native app, Raycast prototype and AltTab code. Their experience informed the behavior requested in [SPEC.md](SPEC.md). The coordinator also prepared the packaging, dependency pins, documentation, tests and [vector icon](design/icon.svg). The PNG was rendered from that SVG with rsvg-convert.
 
-- A coordinator familiar with earlier implementations supplied behavioral requirements, compatibility constraints and Raycast packaging details to a fresh implementation agent. The agent received no parent conversation history, earlier source, code snippets, or specific private API recipes from the coordinator.
-- The implementation agent was instructed to work in an empty repository, consult only system interfaces, SDK declarations and first-party documentation, and record design choices in [DESIGN.md](DESIGN.md). Review feedback concerned missing windows, changing window order, process identity, focus changes and execution bounds.
-- The coordinator prepared packaging, dependency pins, documentation, static review and an original vector icon. The PNG was rendered from [design/icon.svg](design/icon.svg) with rsvg-convert.
-- This is workflow separation in a shared environment. There was no access-control boundary between repositories or independent audit of model training data. It does not establish legal clearance or change the status of earlier distributions.
+For the initial implementation, a fresh agent started in an empty repository without the parent conversation, previous source files, code excerpts or specific private API instructions. Its brief covered behavior, compatibility and packaging. It was asked to use local system interfaces, SDK declarations and first-party documentation. The initial review covered missing windows, process identity, focus changes, window order and execution time.
 
-## Terms
+The agent continued in the same session for later revisions. The coordinator then supplied system symbol names, observations from local experiments and specific search strategies. Both worked in a shared environment without access controls between repositories. The separation applied to the initial handoff. It cannot establish a formal clean-room process or exclude all influence from earlier work.
 
-No license is granted for the project's own contributions. The manifest is private and marked UNLICENSED. Third-party materials retain their own terms. No npm dependency binaries or source trees are included in the source archive.
+## How the implementation changed
 
-The Raycast SDK, @raycast/api 2.18.1 by Raycast Technologies Ltd., declares MIT in its [package metadata](https://registry.npmjs.org/@raycast/api/2.18.1). TypeScript and Node type declarations are development dependencies. The [lockfile](package-lock.json) records package versions, integrity values and supplied license identifiers. Recheck the actual distribution contents and applicable notices before release.
+| Revision | Input and resulting design |
+| --- | --- |
+| [d647da2](https://github.com/sibingsong/windowcycle-raycast/commit/d647da2) | The first version used window metadata and attempted to focus a window by its server ID. Local SDK exports and arm64 inspection with `dyld_info` informed the SkyLight binding. It did not scan accessibility indices. |
+| [647c5f7](https://github.com/sibingsong/windowcycle-raycast/commit/647c5f7) | Tests of Space membership and keyboard navigation led to a temporary version that stepped through Spaces using macOS shortcuts. |
+| [77de454](https://github.com/sibingsong/windowcycle-raycast/commit/77de454) and [2c4580e](https://github.com/sibingsong/windowcycle-raycast/commit/2c4580e) | The requested single forward command uses stable window ID order. Regression tests cover wraparound, front-to-back reordering and minimized windows. |
+| [b3bcf24](https://github.com/sibingsong/windowcycle-raycast/commit/b3bcf24) | Seeing other apps during navigation prompted direct activation. The coordinator supplied HIServices symbol names and explained the difference between a process-local accessibility index and a window-server ID. The implementation uses the focused element's data type and an eight-byte index to resolve one target. It checks the target before requesting focus. |
+| [bba0441](https://github.com/sibingsong/windowcycle-raycast/commit/bba0441) | Timing measurements motivated shorter launcher recovery, native accessibility queries and a single cached numeric hint. A cached candidate still has to pass the window checks. |
+| [fb37fbd](https://github.com/sibingsong/windowcycle-raycast/commit/fb37fbd) | Chrome cold-lookup measurements prompted a search around live controls. The coordinator supplied the observed indices and proposed the probe order, search bounds and decoding checks. |
 
-## Coordinator review of the initial implementation (d647da2)
+### Chrome experiment
 
-The private interface was checked against the local macOS SDK exports and the host's arm64 SkyLight calling convention using static dyld_info output. This supports the argument widths used here. It does not establish permission to focus another process's window or guarantee any Space transition. No system binary code was included in this repository.
+A local probe read accessibility reference data for a full-screen Chrome window and its controls. In one run the off-Space target was at index 5737, the focused UI element at 5745 and the close button at 5746. These are observations from one process, not constants or window-server IDs.
 
-The coordinator separately compared the new TypeScript and embedded JXA with [AltTab's AXUIElement.swift](https://github.com/lwouis/alt-tab-macos/blob/88e404ca37221a95e5f673a865eed5a96dd0df40/src/macos/api-wrappers/AXUIElement.swift), the earlier native window discovery and activation files, and the prior Raycast prototype. The check looked for consecutive identical tokens after removing line comments and whitespace. It does not detect every adaptation or establish independent authorship. The new implementation does not construct remote accessibility references or scan element indices.
+After a cache miss, the script tries indices 1–128. For Chrome it then probes up to 192 positions in each direction around the focused window, focused UI element and close, minimize and zoom controls. If necessary, it resumes a bounded sequential search, skipping previously checked indices. The centers only affect search order. The experiment and [timings with the cache hint withheld](VALIDATION.md) explain the optimization. They do not establish that Chrome guarantees locality or that the general idea is unique.
 
-The longest contiguous match with the previous extension was part of a Raycast import declaration. No substantial verbatim passage was identified in the compared files.
+## Review of the final revision
 
-## Historical stepwise navigation revision
+The initial comparison at d647da2 predated direct activation. The follow-up review covered all seven revisions of `src/cycle.ts`, plus the final command entry point and tests. Two fresh reviewers separately examined the development record and how the implementation met the specification. The coordinator, who had participated in development, performed the upstream source comparison.
 
-The same implementation agent continued in its original isolated conversation. The coordinator supplied observations from local tests of Core Graphics, SkyLight Space membership and macOS keyboard navigation. The revision uses each window’s existing Space membership and the system’s Move Left/Right a Space shortcuts. Neither the legacy extension nor the native application supplies window references or handles navigation for this implementation. No third-party implementation was provided to the agent.
+The comparison used the [pinned AltTab file inventory](docs/alt-tab-review.tsv), two snapshots of the native app's seven Swift files and nine earlier prototype file snapshots, including repeated versions. It compared contiguous tokens after ignoring whitespace and line comments, repeated the check with ordinary identifiers normalized, and examined the design differences below.
 
-## Direct window activation revision
+| Area | AltTab in the reviewed files | WindowCycle at fb37fbd |
+| --- | --- | --- |
+| Reference construction | Reuses a 20-byte remote token with embedded process and type fields. | Reads the type from a live element and passes an eight-byte index and process ID separately to `_AXUIElementCreateWithDataAndPid`. |
+| Candidate selection | Matches missing window IDs and checks the root role because children can share the same ID. | Also checks the ID and role. Verifies a single target's PID, standard subrole and minimized state. |
+| Search order | Supports preferred indices and a resume cursor. Inactive-tab discovery uses known IDs and Finder-specific offsets. | Uses a single cached hint, low indices and a Chrome-only search around multiple live controls. |
+| Activation | Includes process-fronting and focus coordination. | Checks that the original app is frontmost, uses `AXMain` and `AXRaise`, then verifies focus and visibility. |
 
-The implementation agent continued in the same conversation. The coordinator, who had previously seen other implementations, supplied local Apple SDK symbol names, interface observations from arm64 macOS, and runtime findings from the current machine. The coordinator also explained the distinction between a process-local accessibility element index and a window-server ID. This is a record of the development process, not a legal independence guarantee.
+The longest exact match between the final `cycle.ts` and the selected AltTab files was six tokens in a timing expression. The longest match against the old prototype was 18 tokens in a system function binding. Neither the remote-token constructor nor its marker appeared in any reviewed revision of `cycle.ts`. The review found no substantial verbatim passage in the compared files.
 
-The direct path uses the HIServices functions _AXUIElementGetData, _AXUIElementCreateWithDataAndPid and _AXUIElementGetWindow. The type is obtained from a live focused window. The solution involves a bounded accessibility index search but does not construct a remote token. The earlier comparison and statements about not searching indices apply only to the revision reviewed at that time.
+Token counts have no legal threshold. This method can miss translation, rewriting and structural adaptation. The review was limited to the identified materials and cannot reconstruct every earlier input, audit model training data or establish legal clearance. Revisit the comparison if the reference construction, search strategy or distribution contents change.
+
+## Project status
+
+The project remains `UNLICENSED` in [package.json](package.json). This record grants no license. The [third-party notices](THIRD_PARTY_NOTICES.md) describe separate materials and do not change the terms of WindowCycle.
