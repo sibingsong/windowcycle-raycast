@@ -1,6 +1,6 @@
 # WindowCycle acceptance criteria
 
-One Raycast command, **Cycle Windows of Same App**, runs from a user-assigned macOS hotkey. Use the application that was active when the user invoked the command. Do not open a picker or show a success notification.
+One Raycast command, **Cycle App Windows**, runs from a user-assigned macOS hotkey. Use the application that was active when the user invoked the command. Do not open a picker or show a success notification.
 
 ## Intended behavior
 

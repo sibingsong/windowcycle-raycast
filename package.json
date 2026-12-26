@@ -2,7 +2,7 @@
   "$schema": "https://www.raycast.com/schemas/extension.json",
   "name": "windowcycle",
   "title": "WindowCycle",
-  "description": "Cycle through windows of the frontmost app.",
+  "description": "Cycle through windows of the current app with one hotkey, including full-screen windows across macOS Spaces.",
   "icon": "icon.png",
   "author": "sibingsong",
   "license": "MIT",
@@ -10,9 +10,15 @@
   "commands": [
     {
       "name": "next",
-      "title": "Cycle Windows of Same App",
-      "description": "Focus the next non-minimized window of the frontmost app.",
-      "mode": "no-view"
+      "title": "Cycle App Windows",
+      "description": "Switch to the next window of the current app and wrap back to the first after the last.",
+      "mode": "no-view",
+      "keywords": [
+        "switch",
+        "same app",
+        "fullscreen",
+        "spaces"
+      ]
     }
   ],
   "dependencies": {
@@ -40,6 +46,13 @@
     "macOS"
   ],
   "categories": [
-    "Productivity"
+    "Productivity",
+    "System"
+  ],
+  "keywords": [
+    "window switcher",
+    "same app",
+    "fullscreen",
+    "spaces"
   ]
 }
