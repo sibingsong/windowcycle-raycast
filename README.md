@@ -16,11 +16,11 @@ Use macOS, Raycast, Node.js 22.22.2 or newer and npm. Install dependencies with 
 
 ## Permissions and privacy
 
-Raycast needs Accessibility access and permission to automate System Events. macOS may ask for these on the first invocation. The command inspects window metadata locally. It does not save a history or send window information to a server. If window information is unavailable, the command may skip windows or stop.
+Grant Raycast Accessibility access in System Settings → Privacy & Security. The command inspects window metadata locally. It caches one numeric lookup hint locally to speed up repeated switches. It does not store a history, window titles or app names, or send window information to a server. If window information is unavailable, the command may skip windows or stop.
 
 ## Moving between full-screen windows
 
-The command looks up the target window and asks macOS to focus it directly. No Control + Left/Right shortcuts are sent. macOS may still animate the transition. Looking up windows in long-running apps can take a few seconds. If the target cannot be resolved, the command stops without navigating through other desktops.
+The command looks up the target window and asks macOS to focus it directly. No Control + Left/Right shortcuts are sent. macOS may still animate the transition. The first lookup in a long-running application can take a few seconds. The command checks the target again on every invocation. If the target cannot be resolved, the command stops without navigating through other desktops.
 
 The two full-screen windows must be on the same display. Normal desktop windows require an Accessibility match. Some apps may omit windows from Accessibility or prevent activation.
 

@@ -1,15 +1,35 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { closeMainWindow, getFrontmostApplication, showHUD } from "@raycast/api";
+import { Cache, closeMainWindow, getFrontmostApplication, showHUD } from "@raycast/api";
 
 const execFileAsync = promisify(execFile);
+const windowIndexCacheKey = "last-high-index";
+let windowIndexCache: Cache | undefined;
+try {
+  windowIndexCache = new Cache({ namespace: "window-index-hint" });
+} catch {
+  // Cache is an optional speed hint; switching remains correct without it.
+}
+
+function readWindowIndexHint(): string {
+  try {
+    const value = windowIndexCache?.get(windowIndexCacheKey);
+    const index = Number(value);
+    return Number.isInteger(index) && index > 1024 && index <= 25000 ? String(index) : "";
+  } catch {
+    return "";
+  }
+}
 
 // JXA combines public window metadata with existing Space metadata. AX
 // references target a selected window directly, including across Spaces.
 const cycleScript = String.raw`
 function run(argv) {
   var bundleID = argv[0];
-  var systemEvents = Application("System Events");
+  var cachedWindowIndex = Number(argv[1]);
+  if (!Number.isInteger(cachedWindowIndex) || cachedWindowIndex <= 1024 || cachedWindowIndex > 25000) {
+    cachedWindowIndex = -1;
+  }
   function frontmostInfo() {
     try {
       var app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -37,7 +57,7 @@ function run(argv) {
   var pid;
   if (active.bundleID !== bundleID) {
     if (!raycastWasFrontmost) return "APP_CHANGED";
-    var handoffDeadline = Date.now() + 1200;
+    var handoffDeadline = Date.now() + 50;
     while (Date.now() < handoffDeadline) {
       pumpRunLoop(0.05);
       active = frontmostInfo();
@@ -67,15 +87,6 @@ function run(argv) {
     var current = frontmostInfo();
     return Boolean(current && current.bundleID === "com.raycast.macos");
   }
-  var processes;
-  try {
-    processes = systemEvents.processes.whose({bundleIdentifier: bundleID})();
-  } catch (e) {
-    if (/(-1743|not authorized|not allowed)/i.test(String(e))) return "AUTOMATION_DENIED";
-    return "APP_CHANGED";
-  }
-  if (processes.length !== 1) return "APP_CHANGED";
-  var process = processes[0];
   function loadSkyLight() {
     var bundle = $.NSBundle.bundleWithPath("/System/Library/PrivateFrameworks/SkyLight.framework");
     if (!bundle || !bundle.load) return false;
@@ -97,6 +108,12 @@ function run(argv) {
   }
   if (!loadSkyLight()) return "SPACE_API_UNAVAILABLE";
   var connectionID = $.SLSMainConnectionID();
+  var appElement = $.AXUIElementCreateApplication(pid);
+  function axValue(element, attribute) {
+    var valueOut = Ref();
+    if ($.AXUIElementCopyAttributeValue(element, $(attribute), valueOut) !== 0 || !valueOut[0]) return null;
+    return ObjC.unwrap(ObjC.castRefToObject(valueOut[0]));
+  }
 
   var windows = [];
   try {
@@ -150,61 +167,49 @@ function run(argv) {
   }
 
   var axByWindowID = {};
-  var axDescriptors = [];
   var focusedID = -1;
   try {
-    var axWindows = process.windows();
-    for (var j = 0; j < axWindows.length; j++) {
-      var axWindow = axWindows[j];
-      try {
-        if (axWindow.attributes.byName("AXSubrole").value() !== "AXStandardWindow") continue;
-        var minimized = Boolean(axWindow.attributes.byName("AXMinimized").value());
+    var axWindowsOut = Ref();
+    var windowsStatus = $.AXUIElementCopyAttributeValue(appElement, $("AXWindows"), axWindowsOut);
+    if (windowsStatus === 0 && axWindowsOut[0]) {
+      var axWindows = ObjC.castRefToObject(axWindowsOut[0]);
+      for (var j = 0; j < Number(axWindows.count); j++) {
+        var axWindow = axWindows.objectAtIndex(j);
+        var axIDOut = Ref();
         var axID = null;
-        try {
-          var rawID = axWindow.attributes.byName("AXWindowNumber").value();
-          if (rawID !== null && rawID !== undefined && rawID !== "") axID = Number(rawID);
-        } catch (e) {}
-        var isMain = false;
-        try { isMain = Boolean(axWindow.attributes.byName("AXMain").value()); } catch (e) {}
-        if (axID !== null && Number.isFinite(axID) && axID >= 0) {
-          axByWindowID[axID] = {minimized: minimized, object: axWindow};
+        if ($._AXUIElementGetWindow(axWindow, axIDOut) === 0) {
+          axID = Number(axIDOut[0]);
         } else {
-          var position = axWindow.position();
-          var size = axWindow.size();
-          axDescriptors.push({
-            minimized: minimized,
-            object: axWindow,
-            main: isMain,
-            x: Number(position[0]), y: Number(position[1]),
-            width: Number(size[0]), height: Number(size[1]),
-          });
+          var fallbackID = axValue(axWindow, "AXWindowNumber");
+          if (fallbackID !== null && Number.isFinite(Number(fallbackID))) axID = Number(fallbackID);
         }
-      } catch (e) {}
-    }
-    try {
-      var focused = process.attributes.byName("AXFocusedWindow").value();
-      var rawFocusedID = focused.attributes.byName("AXWindowNumber").value();
-      if (rawFocusedID !== null && rawFocusedID !== undefined && rawFocusedID !== "") {
-        focusedID = Number(rawFocusedID);
+        if (axID === null || !Number.isFinite(axID) ||
+            axValue(axWindow, "AXRole") !== "AXWindow" ||
+            axValue(axWindow, "AXSubrole") !== "AXStandardWindow") continue;
+        var minimizedValue = axValue(axWindow, "AXMinimized");
+        if (minimizedValue === null) continue;
+        axByWindowID[axID] = {minimized: Boolean(minimizedValue), object: axWindow};
       }
-    } catch (e) {}
-  } catch (e) {}
-
-  // AXWindowNumber is not consistently exposed. Associate an Accessibility
-  // window only when its position and size match one unique server window.
-  for (var d = 0; d < axDescriptors.length; d++) {
-    var descriptor = axDescriptors[d];
-    var matches = windows.filter(function(window) {
-      return Math.abs(Number(window.bounds.X) - descriptor.x) <= 1 &&
-        Math.abs(Number(window.bounds.Y) - descriptor.y) <= 1 &&
-        Math.abs(Number(window.bounds.Width) - descriptor.width) <= 1 &&
-        Math.abs(Number(window.bounds.Height) - descriptor.height) <= 1;
-    });
-    if (matches.length === 1) {
-      axByWindowID[matches[0].id] = {minimized: descriptor.minimized, object: descriptor.object};
-      if (descriptor.main && focusedID < 0) focusedID = matches[0].id;
     }
-  }
+    var focusedOut = Ref();
+    if ($.AXUIElementCopyAttributeValue(appElement, $("AXFocusedWindow"), focusedOut) === 0 && focusedOut[0]) {
+      var focusedElement = ObjC.castRefToObject(focusedOut[0]);
+      var focusedIDOut = Ref();
+      if ($._AXUIElementGetWindow(focusedElement, focusedIDOut) === 0) focusedID = Number(focusedIDOut[0]);
+      else {
+        var fallbackFocusedID = axValue(focusedElement, "AXWindowNumber");
+        if (fallbackFocusedID !== null && Number.isFinite(Number(fallbackFocusedID))) focusedID = Number(fallbackFocusedID);
+      }
+      if (focusedID >= 0 && !axByWindowID[focusedID] &&
+          axValue(focusedElement, "AXRole") === "AXWindow" &&
+          axValue(focusedElement, "AXSubrole") === "AXStandardWindow") {
+        var focusedMinimized = axValue(focusedElement, "AXMinimized");
+        if (focusedMinimized !== null) {
+          axByWindowID[focusedID] = {minimized: Boolean(focusedMinimized), object: focusedElement};
+        }
+      }
+    }
+  } catch (e) {}
 
   // Treat a native full-screen Space as one window from the selected app.
   // Chromium can expose helper windows in that Space, so keep the largest
@@ -354,13 +359,8 @@ function run(argv) {
     }
     var targetSpace = Number(target.spaceID);
     var sameSpace = Number(targetDisplay["Current Space"].ManagedSpaceID) === targetSpace;
-    var appElement = $.AXUIElementCreateApplication(pid);
-    function axValue(element, attribute) {
-      var valueOut = Ref();
-      if ($.AXUIElementCopyAttributeValue(element, $(attribute), valueOut) !== 0 || !valueOut[0]) return null;
-      return ObjC.unwrap(ObjC.castRefToObject(valueOut[0]));
-    }
     var targetElement = target.axObject || null;
+    var targetElementIndex = -1;
     if (!sameSpace || !targetElement) {
       // AX element indices are distinct from CGWindowIDs. Generate short-lived
       // references from the target PID's focused-window data type, then accept
@@ -377,27 +377,34 @@ function run(argv) {
         return "FOCUS_FAILED";
       }
       var seedType = Number(seedTypeOut[0]);
-      var lookupDeadline = Date.now() + 4000;
-      targetElement = null;
-      for (var elementIndex = 1; elementIndex <= 25000 && Date.now() < lookupDeadline; elementIndex++) {
+      function resolveElementIndex(elementIndex) {
         var targetBytes = $.NSMutableData.dataWithLength(8);
         $.NSNumber.numberWithUnsignedLongLong(elementIndex).getValue(targetBytes.mutableBytes);
-        if (Number(targetBytes.length) !== 8) return "WINDOW_REFERENCE_FAILED";
+        if (Number(targetBytes.length) !== 8) return null;
         var possibleElement = $._AXUIElementCreateWithDataAndPid(targetBytes, seedType, pid, 0);
-        if (!possibleElement) continue;
+        if (!possibleElement) return null;
         var resolvedWindowID = Ref();
-        if ($._AXUIElementGetWindow(possibleElement, resolvedWindowID) === 0 &&
-            Number(resolvedWindowID[0]) === target.id) {
-          // A window can have child AX elements with the same server ID. Keep
-          // scanning until the reference is the actual standard window.
-          var possibleMinimized = axValue(possibleElement, "AXMinimized");
-          if (axValue(possibleElement, "AXRole") === "AXWindow" &&
-              axValue(possibleElement, "AXSubrole") === "AXStandardWindow" &&
-              possibleMinimized === false) {
-            targetElement = possibleElement;
-            break;
-          }
-        }
+        if ($._AXUIElementGetWindow(possibleElement, resolvedWindowID) !== 0 ||
+            Number(resolvedWindowID[0]) !== target.id) return null;
+        var resolvedPID = Ref();
+        if ($.AXUIElementGetPid(possibleElement, resolvedPID) !== 0 || Number(resolvedPID[0]) !== pid) return null;
+        // A window can have child AX elements with the same server ID. Accept
+        // only the exact standard, non-minimized window element.
+        var possibleMinimized = axValue(possibleElement, "AXMinimized");
+        if (axValue(possibleElement, "AXRole") !== "AXWindow" ||
+            axValue(possibleElement, "AXSubrole") !== "AXStandardWindow" ||
+            possibleMinimized !== false) return null;
+        return possibleElement;
+      }
+      if (Number.isInteger(cachedWindowIndex) && cachedWindowIndex > 1024 && cachedWindowIndex <= 25000) {
+        targetElement = resolveElementIndex(cachedWindowIndex);
+        if (targetElement) targetElementIndex = cachedWindowIndex;
+      }
+      var lookupDeadline = Date.now() + 4000;
+      for (var elementIndex = 1; !targetElement && elementIndex <= 25000 && Date.now() < lookupDeadline; elementIndex++) {
+        if (cachedWindowIndex > 1024 && elementIndex === cachedWindowIndex) continue;
+        targetElement = resolveElementIndex(elementIndex);
+        if (targetElement) targetElementIndex = elementIndex;
       }
       if (!targetElement) return "WINDOW_REFERENCE_FAILED";
     }
@@ -410,7 +417,7 @@ function run(argv) {
     }
     if (!isTargetFrontmost()) return "APP_CHANGED";
     if (target.axObject && sameSpace) {
-      try { target.axObject.actions.byName("AXRaise").perform(); } catch (e) { return "FOCUS_FAILED"; }
+      if ($.AXUIElementPerformAction(target.axObject, $("AXRaise")) !== 0) return "FOCUS_FAILED";
     } else if ($.AXUIElementPerformAction(targetElement, $("AXRaise")) !== 0) {
       return "FOCUS_FAILED";
     }
@@ -422,7 +429,9 @@ function run(argv) {
       if ($.AXUIElementCopyAttributeValue(appElement, $("AXFocusedWindow"), focusedAgainOut) === 0 && focusedAgainOut[0]) {
         var focusedAgainID = Ref();
         if ($._AXUIElementGetWindow(ObjC.castRefToObject(focusedAgainOut[0]), focusedAgainID) === 0 &&
-            Number(focusedAgainID[0]) === target.id && frontWindowID() === target.id) return "OK";
+            Number(focusedAgainID[0]) === target.id && frontWindowID() === target.id) {
+          return targetElementIndex > 1024 ? "OK:" + targetElementIndex : "OK";
+        }
       }
       $.NSThread.sleepForTimeInterval(0.08);
     }
@@ -443,10 +452,18 @@ export async function cycleWindows(): Promise<void> {
     await closeMainWindow();
     const { stdout } = await execFileAsync(
       "/usr/bin/osascript",
-      ["-l", "JavaScript", "-e", cycleScript, frontmost.bundleId],
+      ["-l", "JavaScript", "-e", cycleScript, frontmost.bundleId, readWindowIndexHint()],
       { timeout: 25000, maxBuffer: 1024 * 1024 },
     );
-    const result = stdout.trim();
+    const [result, indexHint] = stdout.trim().split(":");
+    const parsedHint = Number(indexHint);
+    if (result === "OK" && Number.isInteger(parsedHint) && parsedHint > 1024) {
+      try {
+        windowIndexCache?.set(windowIndexCacheKey, String(parsedHint));
+      } catch {
+        // Cache failures never affect a verified window switch.
+      }
+    }
     if (result === "NO_WINDOWS") {
       await showHUD("No eligible windows in the frontmost app");
     } else if (result === "FOCUS_FAILED") {
