@@ -17,10 +17,14 @@ No license is granted for the project's own contributions. The manifest is priva
 
 The Raycast SDK, @raycast/api 2.18.1 by Raycast Technologies Ltd., declares MIT in its [package metadata](https://registry.npmjs.org/@raycast/api/2.18.1). TypeScript and Node type declarations are development dependencies. The [lockfile](package-lock.json) records package versions, integrity values and supplied license identifiers. Recheck the actual distribution contents and applicable notices before release.
 
-## Coordinator review
+## Coordinator review of the initial implementation (d647da2)
 
 The private interface was checked against the local macOS SDK exports and the host's arm64 SkyLight calling convention using static dyld_info output. This supports the argument widths used here. It does not establish permission to focus another process's window or guarantee any Space transition. No system binary code was included in this repository.
 
 The coordinator separately compared the new TypeScript and embedded JXA with [AltTab's AXUIElement.swift](https://github.com/lwouis/alt-tab-macos/blob/88e404ca37221a95e5f673a865eed5a96dd0df40/src/macos/api-wrappers/AXUIElement.swift), the earlier native window discovery and activation files, and the prior Raycast prototype. The check looked for consecutive identical tokens after removing line comments and whitespace. It does not detect every adaptation or establish independent authorship. The new implementation does not construct remote accessibility references or scan element indices.
 
 The longest contiguous match with the previous extension was part of a Raycast import declaration. No substantial verbatim passage was identified in the compared files.
+
+## Full-screen navigation revision
+
+The same implementation agent continued in its original isolated conversation. The coordinator supplied observations from local tests of Core Graphics, SkyLight Space membership and macOS keyboard navigation. The revision uses each window’s existing Space membership and the system’s Move Left/Right a Space shortcuts. Neither the legacy extension nor the native application supplies window references or handles navigation for this implementation. No third-party implementation was provided to the agent.

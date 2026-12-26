@@ -9,13 +9,13 @@ Two Raycast commands, **Next Window of Same App** and **Previous Window of Same 
 - When the target is ambiguous or permissions are missing, fail safely and give a brief actionable message. Never cycle to another app as a fallback.
 - Do not persist window titles or histories. Require no companion app, additional CLI, background service or Raycast Pro subscription.
 
-## Deferred manual acceptance checks
+## Manual acceptance checks
 
-These are planned checks. No functional checks were run during the rewrite.
+The matrix below describes expected behavior. See the validation record for the subset actually exercised.
 
 | Setup | Expected result |
 | --- | --- |
-| WeCom with two native full-screen windows | Invoke Next twice, then Previous twice. Each invocation changes the focused window and preserves both full-screen modes. |
+| WeCom with two native full-screen windows | Run both commands from each window. Each invocation changes the focused window and preserves both full-screen modes. |
 | Chrome with one normal and one Incognito full-screen window | Start in the normal window, then repeat from Incognito. Verify both directions using hotkeys. No tab changes. |
 | Three ordinary windows plus one minimized window | Three Next commands return to the starting window. Previous reverses the order. The minimized window stays minimized. |
 | Only one eligible window | No application or Space change. |
