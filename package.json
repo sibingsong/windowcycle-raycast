@@ -5,7 +5,7 @@
   "description": "Cycle through windows of the frontmost app.",
   "icon": "icon.png",
   "author": "sibingsong",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "private": true,
   "commands": [
     {

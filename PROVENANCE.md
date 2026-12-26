@@ -46,4 +46,4 @@ Token counts have no legal threshold. This method can miss translation, rewritin
 
 ## Project status
 
-The project remains `UNLICENSED` in [package.json](package.json). This record grants no license. The [third-party notices](THIRD_PARTY_NOTICES.md) describe separate materials and do not change the terms of WindowCycle.
+The reviewed revision [fb37fbd](https://github.com/sibingsong/windowcycle-raycast/tree/fb37fbd) predates the license change. The [MIT License](LICENSE) applies to WindowCycle for Raycast in this repository. The [third-party notices](THIRD_PARTY_NOTICES.md) identify materials that retain their own terms.

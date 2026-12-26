@@ -1,6 +1,6 @@
 # Third-party sources and notices
 
-This inventory accompanies the [implementation record](PROVENANCE.md) for [WindowCycle fb37fbd](https://github.com/sibingsong/windowcycle-raycast/tree/fb37fbdc8a6735ba94292f04d31f616c5b9ff9ea). Each license below refers to the named material. WindowCycle remains `UNLICENSED`. This document grants no rights to the project's own contributions.
+This inventory accompanies the [implementation record](PROVENANCE.md) for [WindowCycle fb37fbd](https://github.com/sibingsong/windowcycle-raycast/tree/fb37fbdc8a6735ba94292f04d31f616c5b9ff9ea). Each license below refers to the named material. The [MIT License](LICENSE) covers WindowCycle for Raycast. Third-party materials retain their own terms.
 
 ## Source comparisons
 
