@@ -10,7 +10,6 @@ const execFileAsync = promisify(execFile);
 const cycleScript = String.raw`
 function run(argv) {
   var bundleID = argv[0];
-  var step = Number(argv[1]);
   var systemEvents = Application("System Events");
   function targetProcess() {
     try {
@@ -206,9 +205,9 @@ function run(argv) {
     candidates.push(item);
   }
   if (candidates.length === 0) return "NO_WINDOWS";
-  candidates.sort(function(a, b) {
-    return a.displayID.localeCompare(b.displayID) || a.spaceOrder - b.spaceOrder || a.id - b.id;
-  });
+  // Window-server IDs provide a stable cycle order when macOS reorders Spaces
+  // automatically. Space order remains separately available for navigation.
+  candidates.sort(function(a, b) { return a.id - b.id; });
 
   var focusedIndex = candidates.findIndex(function(item) { return item.id === focusedID; });
   if (focusedIndex < 0) {
@@ -227,7 +226,7 @@ function run(argv) {
   }
   if (focusedIndex < 0) return "AMBIGUOUS_FOCUS";
   if (candidates.length === 1) return "ONLY_WINDOW";
-  var targetIndex = (focusedIndex + step + candidates.length) % candidates.length;
+  var targetIndex = (focusedIndex + 1) % candidates.length;
   var target = candidates[targetIndex];
   var candidateIDs = {};
   candidates.forEach(function(item) { candidateIDs[item.id] = true; });
@@ -376,7 +375,7 @@ function run(argv) {
 }
 `;
 
-export async function cycleWindows(step: 1 | -1): Promise<void> {
+export async function cycleWindows(): Promise<void> {
   try {
     const frontmost = await getFrontmostApplication();
     if (!frontmost.bundleId) {
@@ -385,7 +384,7 @@ export async function cycleWindows(step: 1 | -1): Promise<void> {
     }
     const { stdout } = await execFileAsync(
       "/usr/bin/osascript",
-      ["-l", "JavaScript", "-e", cycleScript, frontmost.bundleId, String(step)],
+      ["-l", "JavaScript", "-e", cycleScript, frontmost.bundleId],
       { timeout: 25000, maxBuffer: 1024 * 1024 },
     );
     const result = stdout.trim();

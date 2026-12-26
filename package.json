@@ -9,15 +9,9 @@
   "private": true,
   "commands": [
     {
-      "name": "next-window-of-same-app",
-      "title": "Next Window of Same App",
+      "name": "next",
+      "title": "Cycle Windows of Same App",
       "description": "Focus the next non-minimized window of the frontmost app.",
-      "mode": "no-view"
-    },
-    {
-      "name": "previous-window-of-same-app",
-      "title": "Previous Window of Same App",
-      "description": "Focus the previous non-minimized window of the frontmost app.",
       "mode": "no-view"
     }
   ],
