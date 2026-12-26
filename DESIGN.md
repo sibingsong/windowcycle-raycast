@@ -10,6 +10,12 @@ When the cached hint misses, Chrome first checks low indices, then tries indices
 
 This keeps selection tied to the captured app identity and PID, avoids a persistent background process, and addresses offscreen windows by their window-server IDs instead of requiring them to appear in the Accessibility window array. It uses only the macOS-provided `osascript` JXA runtime and Raycast's API; it adds no native binary or helper app. Accessibility automation requires permission for the process running the script. Failures are reported with an English HUD; a successful switch has no HUD.
 
+## Permission and failure handling
+
+The script checks accessibility trust for the requested bundle before discovery and again before activation. Only an explicit confirmation opens System Settings. During launcher recovery, multiple running instances must have exactly one visible layer-zero owner. The focused standard window must match its window-server ID before the process can be activated. The command rechecks source focus after candidate lookup.
+
+Space discovery and direct reference construction have separate failure paths. A failed Space query discards partial metadata. On a single display the fallback intersects on-screen Core Graphics windows with standard AX windows whose minimized and full-screen attributes are both false. It requires a known focused source and rechecks target visibility before raising. It never searches for hidden targets. Missing reference constructors leave the normal same-Space path intact. A failed cross-Space lookup ends the command without keyboard navigation.
+
 ## Sources
 
 - Raycast `getFrontmostApplication`: https://developers.raycast.com/api-reference/utilities#getfrontmostapplication

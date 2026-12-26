@@ -29,13 +29,21 @@ When ready for manual testing, use `npm run dev` to load the command into Raycas
 
 ## Permissions and privacy
 
-Grant Raycast Accessibility access in System Settings → Privacy & Security. The command inspects window metadata locally. It caches one numeric lookup hint locally to speed up repeated switches. It does not store a history, window titles or app names, or send window information to a server. If window information is unavailable, the command may skip windows or stop.
+Allow **Raycast** to control windows in System Settings → Privacy & Security → Accessibility (Device Control and Data Access on some macOS versions). When access is missing, choose **Open System Settings** in the permission alert, enable Raycast and retry. Cancelling leaves the windows untouched.
+
+The command inspects window metadata locally. It caches one numeric lookup hint locally to speed up repeated switches. It does not store a history, window titles or app names, or send window information to a server. If window information is unavailable, the command may skip windows or stop.
 
 ## Moving between full-screen windows
 
 The command looks up the target window and asks macOS to focus it directly. No Control + Left/Right shortcuts are sent. macOS may still animate the transition. The first lookup in a long-running application can take a few seconds. The command checks the target again on every invocation. If the target cannot be resolved, the command stops without navigating through other desktops.
 
 The two full-screen windows must be on the same display. Normal desktop windows require an Accessibility match. Some apps may omit windows from Accessibility or prevent activation.
+
+## When switching is unavailable
+
+- If macOS cannot supply Space information, the command can still cycle between two or more visible, non-minimized standard desktop windows of the current app on a single display. Full-screen windows are excluded from this fallback.
+- If the direct full-screen interface is missing or the target cannot be verified, switching stops. The command never steps through other Spaces or raises a substitute window.
+- If focus changes or multiple processes with the same app identifier have visible windows during handoff, focus the intended app and try again.
 
 ## Compatibility and release status
 

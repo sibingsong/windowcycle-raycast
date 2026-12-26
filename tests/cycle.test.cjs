@@ -9,12 +9,12 @@ const script = source.split("String.raw`")[1].split("`;")[0];
 
 // Exercise the actual embedded script with a simulated macOS window server.
 // Raising a window changes front-to-back order on every invocation.
-function desktop(ids, minimized = [], separateSpaces = false, probes = [], chrome) {
+function desktop(ids, minimized = [], separateSpaces = false, probes = [], chrome, options = {}) {
   const bundle = chrome ? "com.google.Chrome" : "test.app";
   let order = [...ids];
   const attributes = (values) => ({ byName: (name) => ({ value: () => values[name] }) });
   const window = (id) => ({
-    attributes: attributes({ AXRole: "AXWindow", AXWindowNumber: id, AXSubrole: "AXStandardWindow", AXMinimized: minimized.includes(id) }),
+    attributes: attributes({ AXFullScreen: separateSpaces, AXRole: "AXWindow", AXWindowNumber: id, AXSubrole: "AXStandardWindow", AXMinimized: minimized.includes(id) }),
     actions: { byName: (action) => ({ perform() {
       assert.equal(action, "AXRaise");
       order = [id, ...order.filter((other) => other !== id)];
@@ -27,7 +27,8 @@ function desktop(ids, minimized = [], separateSpaces = false, probes = [], chrom
   const identity = (value) => value;
   const bridge = Object.assign((value) => value, {
     NSWorkspace: { sharedWorkspace: { frontmostApplication: { bundleIdentifier: bundle, processIdentifier: 42 } } },
-    AXIsProcessTrusted: () => true,
+    AXIsProcessTrustedWithOptions: () => true,
+    NSScreen: { screens: { count: 1 } },
     AXUIElementCreateApplication: () => process,
     _AXUIElementGetData: (element, data, kind) => {
       const bytes = Buffer.alloc(8);
@@ -70,7 +71,7 @@ function desktop(ids, minimized = [], separateSpaces = false, probes = [], chrom
         return 0;
       }
       result[0] = root.attributes.byName(attribute).value();
-      if (attribute === "AXMinimized") result[0] = { bool: result[0] };
+      if (attribute === "AXMinimized" || attribute === "AXFullScreen") result[0] = { bool: result[0] };
       return 0;
     },
     _AXUIElementGetWindow: (element, result) => {
@@ -89,13 +90,14 @@ function desktop(ids, minimized = [], separateSpaces = false, probes = [], chrom
       kCGWindowIsOnscreen: separateSpaces ? id === order[0] : !minimized.includes(id), kCGWindowBounds: { Width: 800, Height: 600 },
     })),
   });
+  options.setup?.(bridge);
   const run = vm.runInNewContext(script + "\nrun", {
     $: bridge, Ref: () => [],
-    ObjC: { import() {}, bindFunction() {}, castRefToObject: identity, deepUnwrap: identity, unwrap: (value) => value.bool ?? value },
+    ObjC: { import() {}, bindFunction(name) { if (options.missing === name) throw new Error(name); }, castRefToObject: identity, deepUnwrap: identity, unwrap: (value) => value.bool ?? value },
   });
   return (hint = "") => {
     const result = run([bundle, String(hint)]);
-    assert.equal(result.split(":")[0], ids.length === 1 ? "ONLY_WINDOW" : "OK");
+    assert.equal(result.split(":")[0], options.expected ?? (ids.length === 1 ? "ONLY_WINDOW" : "OK"));
     return order[0];
   };
 }
@@ -159,5 +161,98 @@ test("Chrome falls back to a full scan if controls are absent or unrelated", () 
     const cycle = desktop([10, 20], [], true, probes, { control, target: 1200 });
     assert.equal(cycle(), 20);
     assert.equal(probes.at(-1), 1200);
+  }
+});
+
+function guarded(options, fullScreen = false, ids = [10, 20]) {
+  return desktop(ids, [], fullScreen, [], undefined, options)();
+}
+
+test("denial and revocation stop before any focus request", () => {
+  for (const allowedChecks of [0, 1]) {
+    let checks = 0;
+    const actions = [];
+    assert.equal(guarded({ expected: "ACCESS_DENIED", setup(b) {
+      b.AXIsProcessTrustedWithOptions = () => ++checks <= allowedChecks;
+      b.AXUIElementSetAttributeValue = () => actions.push("main");
+      b.AXUIElementPerformAction = () => actions.push("raise");
+    } }, true), 10);
+    assert.deepEqual(actions, []);
+  }
+});
+
+test("desktop fallback works without Space metadata or private AX bindings", () => {
+  for (const missing of ["SLSMainConnectionID", "_AXUIElementGetWindow", "_AXUIElementGetData"]) {
+    assert.equal(guarded({ missing }), 20);
+  }
+  for (const method of ["SLSCopyManagedDisplaySpaces", "SLSCopySpacesForWindows"]) {
+    assert.equal(guarded({ setup(b) { b[method] = () => null; } }), 20);
+  }
+});
+
+test("fallback excludes offscreen windows, minimized windows and other displays", () => {
+  const cycle = desktop([10, 20, 30, 40], [30], false, [], undefined, {
+    missing: "SLSMainConnectionID", setup(b) {
+      const list = b.CGWindowListCopyWindowInfo;
+      b.CGWindowListCopyWindowInfo = () => list().map(row =>
+        row.kCGWindowNumber === 20 ? { ...row, kCGWindowIsOnscreen: false } : row);
+    }
+  });
+  assert.deepEqual([cycle(), cycle()], [40, 10]);
+  assert.equal(guarded({ missing: "SLSMainConnectionID", expected: "SPACE_API_UNAVAILABLE",
+    setup(b) { b.NSScreen.screens.count = 2; } }), 10);
+});
+
+test("missing full-screen interfaces never trigger a desktop switch or any focus action", () => {
+  for (const [missing, expected] of [["SLSMainConnectionID", "SPACE_API_UNAVAILABLE"],
+    ["_AXUIElementGetData", "DIRECT_UNAVAILABLE"], ["_AXUIElementCreateWithDataAndPid", "DIRECT_UNAVAILABLE"]]) {
+    const actions = [];
+    assert.equal(guarded({ missing, expected, setup(b) {
+      b.AXUIElementSetAttributeValue = () => actions.push("main");
+      b.AXUIElementPerformAction = () => actions.push("raise");
+    } }, true), 10);
+    assert.deepEqual(actions, []);
+  }
+});
+
+test("unreadable focus, stale source, activation failure and list errors are distinct", () => {
+  assert.equal(guarded({ expected: "AX_READ_FAILED", setup(b) { b.AXUIElementCopyAttributeValue = () => -25204; } }), 10);
+  assert.equal(guarded({ expected: "WINDOW_LIST_FAILED", setup(b) { b.CGWindowListCopyWindowInfo = () => { throw Error(); }; } }), 10);
+  assert.equal(guarded({ expected: "FOCUS_FAILED", setup(b) { b.AXUIElementPerformAction = () => -25204; } }), 10);
+  assert.equal(guarded({ expected: "APP_CHANGED", setup(b) {
+    const read = b.AXUIElementCopyAttributeValue;
+    let reads = 0;
+    b.AXUIElementCopyAttributeValue = (root, attr, out) =>
+      attr === "AXFocusedWindow" && ++reads > 1 ? -25204 : read(root, attr, out);
+  }}), 10);
+});
+
+test("Raycast handoff only activates a unique visible process with the expected window", () => {
+  for (const ambiguous of [false, true]) {
+    const activated = [];
+    const result = guarded({
+      expected: ambiguous ? "AMBIGUOUS_FOCUS" : "OK",
+      setup(b) {
+        const ws = b.NSWorkspace.sharedWorkspace;
+        ws.frontmostApplication = { bundleIdentifier: "com.raycast.macos", processIdentifier: 9 };
+        const apps = [56, 42].map(processIdentifier => ({
+          bundleIdentifier: "test.app", processIdentifier,
+          activateWithOptions() { activated.push(processIdentifier); ws.frontmostApplication = this; }
+        }));
+        b.NSRunningApplication = { runningApplicationsWithBundleIdentifier: () => ({
+          count: apps.length, objectAtIndex: i => apps[i],
+        }) };
+        b.NSDate = { dateWithTimeIntervalSinceNow: () => null };
+        b.NSRunLoop = { currentRunLoop: { runUntilDate() {} } };
+        if (ambiguous) {
+          const windows = b.CGWindowListCopyWindowInfo;
+          b.CGWindowListCopyWindowInfo = () => windows().concat({
+            kCGWindowOwnerPID: 56, kCGWindowLayer: 0, kCGWindowIsOnscreen: true, kCGWindowNumber: 99
+          });
+        }
+      },
+    });
+    assert.equal(result, ambiguous ? 10 : 20);
+    assert.deepEqual(activated, ambiguous ? [] : [42]);
   }
 });
