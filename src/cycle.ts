@@ -167,6 +167,7 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
           id: Number(info.kCGWindowNumber),
           onscreen: Boolean(info.kCGWindowIsOnscreen),
           bounds: info.kCGWindowBounds,
+          transparent: Number(info.kCGWindowAlpha) === 0,
         });
       }
     }
@@ -191,6 +192,7 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
           type: Number(space.type),
           displayID: displayID,
           order: si,
+          current: Number(display["Current Space"].ManagedSpaceID) === Number(space.ManagedSpaceID),
         };
       }
     }
@@ -207,39 +209,43 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
     displaySpaces = null;
   }
 
-  var axByWindowID = {};
+  function standardWindow(element) {
+    if (axValue(element, "AXRole") !== "AXWindow" ||
+        axValue(element, "AXSubrole") !== "AXStandardWindow") return null;
+    var minimized = axValue(element, "AXMinimized");
+    return typeof minimized === "boolean" ? {minimized: minimized, object: element} : null;
+  }
+
   var focusedID = -1;
   try {
-    var axWindowsOut = Ref();
-    var windowsStatus = $.AXUIElementCopyAttributeValue(appElement, $("AXWindows"), axWindowsOut);
-    if (windowsStatus === 0 && axWindowsOut[0]) {
-      var axWindows = ObjC.castRefToObject(axWindowsOut[0]);
-      for (var j = 0; j < Number(axWindows.count); j++) {
-        var axWindow = axWindows.objectAtIndex(j);
-        var axID = windowID(axWindow);
-        if (!(axID > 0) ||
-            axValue(axWindow, "AXRole") !== "AXWindow" ||
-            axValue(axWindow, "AXSubrole") !== "AXStandardWindow") continue;
-        var minimizedValue = axValue(axWindow, "AXMinimized");
-        if (minimizedValue === null) continue;
-        axByWindowID[axID] = {minimized: Boolean(minimizedValue), object: axWindow};
-      }
-    }
     var focusedOut = Ref();
-    if ($.AXUIElementCopyAttributeValue(appElement, $("AXFocusedWindow"), focusedOut) === 0 && focusedOut[0]) {
-      var focusedElement = ObjC.castRefToObject(focusedOut[0]);
-      focusedID = windowID(focusedElement);
-      if (focusedID >= 0 && !axByWindowID[focusedID] &&
-          axValue(focusedElement, "AXRole") === "AXWindow" &&
-          axValue(focusedElement, "AXSubrole") === "AXStandardWindow") {
-        var focusedMinimized = axValue(focusedElement, "AXMinimized");
-        if (focusedMinimized !== null) {
-          axByWindowID[focusedID] = {minimized: Boolean(focusedMinimized), object: focusedElement};
-        }
-      }
+    if ($.AXUIElementCopyAttributeValue(appElement, $("AXFocusedWindow"), focusedOut) !== 0 || !focusedOut[0]) {
+      return "AX_READ_FAILED";
     }
+    var focusedElement = ObjC.castRefToObject(focusedOut[0]);
+    focusedID = windowID(focusedElement);
+    if (focusedID <= 0) return "AX_READ_FAILED";
+    var source = standardWindow(focusedElement);
+    if (!source || source.minimized) return "AMBIGUOUS_FOCUS";
   } catch (e) { return "AX_READ_FAILED"; }
-  if (focusedID <= 0) return "AX_READ_FAILED";
+
+  function readAXWindows() {
+    try {
+      var out = Ref();
+      if ($.AXUIElementCopyAttributeValue(appElement, $("AXWindows"), out) !== 0 || !out[0]) return null;
+      var list = ObjC.castRefToObject(out[0]);
+      var byID = {};
+      for (var j = 0; j < Number(list.count); j++) {
+        var element = list.objectAtIndex(j);
+        var id = windowID(element);
+        if (id > 0 && id !== focusedID && !byID[id]) byID[id] = standardWindow(element);
+      }
+      return byID;
+    } catch (e) { return null; }
+  }
+  var axByWindowID = readAXWindows();
+  if (!axByWindowID) return "WINDOW_LIST_FAILED";
+  axByWindowID[focusedID] = source;
 
   // Without trustworthy Space metadata, never infer off-screen membership.
   var localOnly = !displaySpaces;
@@ -275,7 +281,7 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
       candidates.push(item);
       continue;
     }
-    if (!item.spaceIDs.length) continue;
+    if (!item.spaceIDs.length || ax === null) continue;
     if (ax) {
       if (ax.minimized) continue;
       item.axObject = ax.object;
@@ -291,9 +297,13 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
       item.spaceID = fullScreenSpaceIDs[0];
       item.displayID = spaceInfo[String(item.spaceID)].displayID;
     } else {
-      // Only Accessibility-confirmed standard windows are eligible in normal
-      // Spaces. Layer-zero utilities can be present in the CG window list.
-      if (!ax) continue;
+      // AXWindows may list only the active Space. Offscreen desktop entries
+      // are provisional until the exact non-minimized AX window is resolved.
+      if (!ax) {
+        var desktop = spaceInfo[String(item.spaceIDs[0])];
+        if (item.onscreen || item.transparent || item.spaceIDs.length !== 1 ||
+            desktop.type !== 0 || desktop.current) continue;
+      }
       var normalIDs = item.spaceIDs.filter(function(spaceID) {
         return spaceInfo[String(spaceID)] && spaceInfo[String(spaceID)].type !== 4;
       });
@@ -314,8 +324,6 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
   var focusedIndex = candidates.findIndex(function(item) { return item.id === focusedID; });
   if (focusedIndex < 0) return "AMBIGUOUS_FOCUS";
   if (candidates.length === 1) return "ONLY_WINDOW";
-  var targetIndex = (focusedIndex + 1) % candidates.length;
-  var target = candidates[targetIndex];
   var candidateIDs = {};
   candidates.forEach(function(item) { candidateIDs[item.id] = true; });
 
@@ -359,10 +367,21 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
     needsForegroundRecovery = false;
   }
 
-  // Check the app again immediately before creating and raising an AX ref so
-  // stale frontmost-app information can never target another app.
-  if (!isTargetFrontmost()) return "APP_CHANGED";
+  // All provisional candidates share one lookup budget. A confirmed panel
+  // or minimized window must not prevent cycling to the next standard window.
+  var lookupDeadline = Date.now() + 4000;
   try {
+    for (var offset = 1; offset < candidates.length; offset++) {
+      var target = candidates[(focusedIndex + offset) % candidates.length];
+      var status = tryTarget(target);
+      if (status !== "INELIGIBLE") return status;
+      delete candidateIDs[target.id];
+    }
+    return "ONLY_WINDOW";
+  } catch (e) { return "FOCUS_FAILED"; }
+
+  function tryTarget(target) {
+    if (!isTargetFrontmost()) return "APP_CHANGED";
     var targetDisplay = !localOnly && displaySpaces.filter(function(display) {
       return String(display["Display Identifier"]) === target.displayID;
     })[0];
@@ -374,7 +393,7 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
     var sameSpace = localOnly || Number(targetDisplay["Current Space"].ManagedSpaceID) === targetSpace;
     var targetElement = target.axObject || null;
     var targetElementIndex = -1;
-    if (!sameSpace || !targetElement) {
+    if (!targetElement) {
       try {
         ObjC.bindFunction("_AXUIElementGetData", ["int", ["id", "id *", "unsigned int *"]]);
         ObjC.bindFunction("_AXUIElementCreateWithDataAndPid", ["id", ["id", "unsigned int", "int", "int"]]);
@@ -407,6 +426,7 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
         var byte1 = ((second & 15) << 4) | (third >> 2);
         return byte0 + byte1 * 256;
       }
+      var rejectedTarget = false;
       function resolveElementIndex(elementIndex) {
         var targetBytes = $.NSMutableData.dataWithLength(8);
         $.NSNumber.numberWithUnsignedLongLong(elementIndex).getValue(targetBytes.mutableBytes);
@@ -420,29 +440,39 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
         if ($.AXUIElementGetPid(possibleElement, resolvedPID) !== 0 || Number(resolvedPID[0]) !== pid) return null;
         // A window can have child AX elements with the same server ID. Accept
         // only the exact standard, non-minimized window element.
-        var possibleMinimized = axValue(possibleElement, "AXMinimized");
-        if (axValue(possibleElement, "AXRole") !== "AXWindow" ||
-            axValue(possibleElement, "AXSubrole") !== "AXStandardWindow" ||
-            possibleMinimized !== false) return null;
+        if (axValue(possibleElement, "AXRole") !== "AXWindow") return null;
+        var subrole = axValue(possibleElement, "AXSubrole");
+        var minimized = axValue(possibleElement, "AXMinimized");
+        if (minimized === true || (subrole && subrole !== "AXStandardWindow")) rejectedTarget = true;
+        if (subrole !== "AXStandardWindow" || minimized !== false) return null;
         return possibleElement;
       }
       if (Number.isInteger(cachedWindowIndex) && cachedWindowIndex > 1024 && cachedWindowIndex <= 25000) {
         targetElement = resolveElementIndex(cachedWindowIndex);
         if (targetElement) targetElementIndex = cachedWindowIndex;
       }
-      var lookupDeadline = Date.now() + 4000;
       var triedIndices = {};
       if (cachedWindowIndex > 1024) triedIndices[cachedWindowIndex] = true;
       function tryIndex(elementIndex) {
-        if (targetElement || Date.now() >= lookupDeadline || elementIndex < 1 || elementIndex > 25000 || triedIndices[elementIndex]) return;
+        if (targetElement || rejectedTarget || Date.now() >= lookupDeadline || elementIndex < 1 || elementIndex > 25000 || triedIndices[elementIndex]) return;
         triedIndices[elementIndex] = true;
         targetElement = resolveElementIndex(elementIndex);
         if (targetElement) targetElementIndex = elementIndex;
       }
       // Keep the short low-index path first; it handles many apps quickly.
-      for (var lowIndex = 1; lowIndex <= 128 && !targetElement && Date.now() < lookupDeadline; lowIndex++) {
+      for (var lowIndex = 1; lowIndex <= 128 && !targetElement && !rejectedTarget && Date.now() < lookupDeadline; lowIndex++) {
         tryIndex(lowIndex);
       }
+      // AppKit may publish a window after the first AX snapshot. Re-read
+      // before spending the remaining search budget on higher indices.
+      if (!targetElement && !rejectedTarget) {
+        var refreshed = readAXWindows();
+        if (!refreshed) return "WINDOW_LIST_FAILED";
+        var match = refreshed[target.id];
+        if (match === null || (match && match.minimized)) rejectedTarget = true;
+        else if (match) targetElement = match.object;
+      }
+      if (rejectedTarget) return "INELIGIBLE";
       if (!targetElement && Date.now() < lookupDeadline) {
         var contextIndices = [];
         function rememberElementIndex(element) {
@@ -472,7 +502,7 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
             } catch (e) {}
           });
         }
-        for (var distance = 0; distance <= 192 && !targetElement && Date.now() < lookupDeadline; distance++) {
+        for (var distance = 0; distance <= 192 && !targetElement && !rejectedTarget && Date.now() < lookupDeadline; distance++) {
           for (var centerIndex = 0; centerIndex < contextIndices.length && !targetElement; centerIndex++) {
             var center = contextIndices[centerIndex];
             if (distance === 0) {
@@ -485,15 +515,17 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
         }
       }
       // Complete the bounded fallback when locality hints did not find a match.
-      for (var elementIndex = 129; !targetElement && elementIndex <= 25000 && Date.now() < lookupDeadline; elementIndex++) {
+      for (var elementIndex = 129; !targetElement && !rejectedTarget && elementIndex <= 25000 && Date.now() < lookupDeadline; elementIndex++) {
         tryIndex(elementIndex);
       }
+      if (rejectedTarget) return "INELIGIBLE";
       if (!targetElement) return "WINDOW_REFERENCE_FAILED";
     }
 
     if (!trusted()) return "ACCESS_DENIED";
     if (!isTargetFrontmost() || !sourceStillFocused()) return "APP_CHANGED";
-    if (windowID(targetElement) !== target.id || axValue(targetElement, "AXMinimized") !== false)
+    var verified = standardWindow(targetElement);
+    if (!verified || verified.minimized || windowID(targetElement) !== target.id)
       return "WINDOW_REFERENCE_FAILED";
     if (localOnly) {
       var visible = cgArray($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, $.kCGNullWindowID));
@@ -520,8 +552,6 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
       }
       $.NSThread.sleepForTimeInterval(0.08);
     }
-    return "FOCUS_FAILED";
-  } catch (e) {
     return "FOCUS_FAILED";
   }
 }
@@ -575,7 +605,7 @@ export async function cycleWindows(): Promise<void> {
       AMBIGUOUS_FOCUS: "Focus a standard window and retry",
       SPACE_API_UNAVAILABLE: "Spaces unavailable. Use two visible desktop windows on one display",
       DIRECT_UNAVAILABLE: "Direct full-screen switching is unavailable on this macOS version",
-      WINDOW_REFERENCE_FAILED: "Cannot identify the target window. Check that it is still open",
+      WINDOW_REFERENCE_FAILED: "Cannot verify the window. Switch to it manually once, then retry",
       CROSS_DISPLAY_UNSUPPORTED: "Switching requires windows on the same display",
       FOCUS_FAILED: "Could not confirm focus on the target window",
     };

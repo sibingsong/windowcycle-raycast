@@ -14,14 +14,14 @@ function desktop(ids, minimized = [], separateSpaces = false, probes = [], chrom
   let order = [...ids];
   const attributes = (values) => ({ byName: (name) => ({ value: () => values[name] }) });
   const window = (id) => ({
-    attributes: attributes({ AXFullScreen: separateSpaces, AXRole: "AXWindow", AXWindowNumber: id, AXSubrole: "AXStandardWindow", AXMinimized: minimized.includes(id) }),
+    attributes: attributes({ AXFullScreen: separateSpaces && id !== options.desktopID, AXRole: "AXWindow", AXWindowNumber: id, AXSubrole: options.subroles?.[id] ?? "AXStandardWindow", AXMinimized: minimized.includes(id) }),
     actions: { byName: (action) => ({ perform() {
       assert.equal(action, "AXRaise");
       order = [id, ...order.filter((other) => other !== id)];
     } }) },
   });
   const process = {
-    windows: () => (separateSpaces ? order.slice(0, 1) : order).map(window),
+    windows: () => (separateSpaces && !options.allAXWindows ? order.slice(0, 1) : order).map(window),
     get attributes() { return attributes({ AXFocusedWindow: window(order[0]) }); },
   };
   const identity = (value) => value;
@@ -82,7 +82,7 @@ function desktop(ids, minimized = [], separateSpaces = false, probes = [], chrom
     SLSMainConnectionID: () => 1,
     SLSCopyManagedDisplaySpaces: () => [{
       "Display Identifier": "test", "Current Space": { ManagedSpaceID: separateSpaces ? order[0] : 1 },
-      Spaces: separateSpaces ? [10, 99, 20].map((id) => ({ ManagedSpaceID: id, type: 4 })) : [{ ManagedSpaceID: 1, type: 0 }],
+      Spaces: separateSpaces ? [10, 99, 20, 30].map((id) => ({ ManagedSpaceID: id, type: id === options.desktopID ? 0 : 4 })) : [{ ManagedSpaceID: 1, type: 0 }],
     }],
     SLSCopySpacesForWindows: (_conn, _mask, numbers) => separateSpaces ? numbers : [1],
     CGWindowListCopyWindowInfo: () => order.map((id) => ({
@@ -116,6 +116,60 @@ test("one window stays in place and two alternate", () => {
 test("raises a full-screen window missing from the AX list without navigating intermediate Spaces", () => {
   const cycle = desktop([10, 20], [], true);
   assert.deepEqual([cycle(), cycle()], [20, 10]);
+});
+
+test("cycles between a full-screen window and an unlisted window on another desktop", () => {
+  const cycle = desktop([10, 20], [], true, [], undefined, { desktopID: 20 });
+  assert.deepEqual([cycle(), cycle()], [20, 10]);
+});
+
+test("an unlisted desktop window must pass the same AX checks as a full-screen target", () => {
+  for (const panel of [true, false]) {
+    const cycle = desktop([10, 20], panel ? [] : [20], true, [], undefined, {
+      desktopID: 20, subroles: panel ? { 20: "AXFloatingWindow" } : {},
+      expected: "ONLY_WINDOW",
+    });
+    assert.equal(cycle(), 10);
+  }
+});
+
+test("skips an offscreen panel and continues to the next full-screen window", () => {
+  const cycle = desktop([10, 20, 30], [], true, [], undefined, {
+    desktopID: 20, subroles: { 20: "AXFloatingWindow" },
+  });
+  assert.deepEqual([cycle(), cycle()], [30, 10]);
+});
+
+test("a missing AX reference never triggers an unverified Space change", () => {
+  for (const desktopID of [20, undefined]) {
+    const actions = [];
+    const cycle = desktop([10, 20], [], true, [], undefined, {
+      desktopID, expected: "WINDOW_REFERENCE_FAILED", setup(b) {
+        b._AXUIElementCreateWithDataAndPid = () => null;
+        b.AXUIElementSetAttributeValue = () => actions.push("main");
+        b.AXUIElementPerformAction = () => actions.push("raise");
+      },
+    });
+    assert.equal(cycle(), 10);
+    assert.deepEqual(actions, []);
+  }
+});
+
+test("a target registered after the initial AX snapshot can be raised on the first invocation", () => {
+  const cycle = desktop([10, 20], [], true, [], undefined, { setup(b) {
+    const read = b.AXUIElementCopyAttributeValue;
+    const target = b._AXUIElementCreateWithDataAndPid({ mutableBytes: { index: 4 } });
+    b._AXUIElementCreateWithDataAndPid = () => null;
+    let lists = 0;
+    b.AXUIElementCopyAttributeValue = (root, attr, out) => {
+      if (attr === "AXWindows" && ++lists === 2) {
+        out[0] = { count: 1, objectAtIndex: () => target };
+        return 0;
+      }
+      return read(root, attr, out);
+    };
+  } });
+  assert.equal(cycle(), 20);
 });
 
 test("a candidate hint cannot redirect focus to a different window or its child", () => {
@@ -167,6 +221,31 @@ test("Chrome falls back to a full scan if controls are absent or unrelated", () 
 function guarded(options, fullScreen = false, ids = [10, 20]) {
   return desktop(ids, [], fullScreen, [], undefined, options)();
 }
+
+test("a stale hint cannot displace a cross-Space target already in AXWindows", () => {
+  const probes = [];
+  const cycle = desktop([10, 20], [], true, probes, { target: 30000 }, { allAXWindows: true });
+  assert.equal(cycle(4300), 20);
+  assert.deepEqual(probes, []);
+});
+
+test("failed AXWindows enumeration with readable focus reports a list error", () => {
+  assert.equal(guarded({ expected: "WINDOW_LIST_FAILED", setup(b) {
+    const read = b.AXUIElementCopyAttributeValue;
+    b.AXUIElementCopyAttributeValue = (root, attr, out) =>
+      attr === "AXWindows" ? -25204 : read(root, attr, out);
+  } }), 10);
+});
+
+test("full-screen cycling requires a confirmed standard, non-minimized source", () => {
+  assert.equal(guarded({ expected: "AMBIGUOUS_FOCUS", subroles: { 10: "AXFloatingWindow" } }, true), 10);
+  assert.equal(desktop([10, 20], [10], true, [], undefined, { expected: "AMBIGUOUS_FOCUS" })(), 10);
+  assert.equal(guarded({ expected: "AMBIGUOUS_FOCUS", setup(b) {
+    const read = b.AXUIElementCopyAttributeValue;
+    b.AXUIElementCopyAttributeValue = (root, attr, out) =>
+      attr === "AXMinimized" ? -25204 : read(root, attr, out);
+  } }, true), 10);
+});
 
 test("denial and revocation stop before any focus request", () => {
   for (const allowedChecks of [0, 1]) {

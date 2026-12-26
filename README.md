@@ -26,6 +26,7 @@ WindowCycle needs no companion app, separate CLI, background service or Raycast 
 | --- | --- |
 | The shortcut triggers a different action | Pick a hotkey that macOS and other window managers do not use. |
 | Raycast cannot identify the focused window | Focus a standard app window, close any open dialog and retry. If several instances of the app are visible, leave only the intended instance visible. |
+| A window cannot be verified | Some apps only register a window with Accessibility after it becomes active. Visit that window manually once, then retry. |
 | A full-screen window is unavailable | Check that both windows are on the same display and neither is minimized. If WindowCycle cannot verify the target, it stops. |
 | Space information is unavailable | On a single display, use two visible standard desktop windows of the same app. This fallback excludes full-screen windows. |
 

@@ -61,5 +61,7 @@ test("successful switches stay quiet and unexpected errors show a HUD", async ()
   assert.deepEqual(await invoke("ONLY_WINDOW"), []);
   assert.match((await invoke(Object.assign(new Error(), { killed: true })))[0], /timed out/);
   assert.match((await invoke("UNKNOWN"))[0], /failed/);
+  assert.match((await invoke("WINDOW_REFERENCE_FAILED"))[0], /manually once/);
+  assert.match((await invoke("WINDOW_LIST_FAILED"))[0], /window list.*Try again/);
   assert.match((await invoke("DIRECT_UNAVAILABLE"))[0], /full-screen/);
 });
