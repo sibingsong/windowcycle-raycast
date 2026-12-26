@@ -1,0 +1,43 @@
+{
+  "$schema": "https://www.raycast.com/schemas/extension.json",
+  "name": "windowcycle",
+  "title": "WindowCycle",
+  "description": "Cycle through windows of the frontmost app.",
+  "icon": "icon.png",
+  "author": "sibingsong",
+  "license": "UNLICENSED",
+  "private": true,
+  "commands": [
+    {
+      "name": "next-window-of-same-app",
+      "title": "Next Window of Same App",
+      "description": "Focus the next non-minimized window of the frontmost app.",
+      "mode": "no-view"
+    },
+    {
+      "name": "previous-window-of-same-app",
+      "title": "Previous Window of Same App",
+      "description": "Focus the previous non-minimized window of the frontmost app.",
+      "mode": "no-view"
+    }
+  ],
+  "dependencies": {
+    "@raycast/api": "2.18.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.5",
+    "typescript": "5.9.3"
+  },
+  "scripts": {
+    "build": "ray build",
+    "dev": "ray develop",
+    "lint": "ray lint",
+    "typecheck": "tsc --noEmit"
+  },
+  "platforms": [
+    "macOS"
+  ],
+  "categories": [
+    "Productivity"
+  ]
+}
