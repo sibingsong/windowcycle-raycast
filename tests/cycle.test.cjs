@@ -10,24 +10,28 @@ const script = source.split("String.raw`")[1].split("`;")[0];
 // Exercise the actual embedded script with a simulated macOS window server.
 // Raising a window changes front-to-back order on every invocation.
 function desktop(ids, minimized = [], separateSpaces = false, probes = [], chrome, options = {}) {
-  const bundle = chrome ? "com.google.Chrome" : "test.app";
+  const bundle = options.bundle ?? (chrome ? "com.google.Chrome" : "test.app");
   let order = [...ids];
   const attributes = (values) => ({ byName: (name) => ({ value: () => values[name] }) });
   const window = (id) => ({
-    attributes: attributes({ AXFullScreen: separateSpaces && id !== options.desktopID, AXRole: "AXWindow", AXWindowNumber: id, AXSubrole: options.subroles?.[id] ?? "AXStandardWindow", AXMinimized: minimized.includes(id) }),
+    attributes: attributes({ AXFullScreen: separateSpaces && id !== options.desktopID && !options.ordinaryIDs?.includes(id), AXRole: "AXWindow", AXWindowNumber: id, AXSubrole: options.subroles?.[id] ?? "AXStandardWindow", get AXMinimized() { return minimized.includes(id); } }),
     actions: { byName: (action) => ({ perform() {
       assert.equal(action, "AXRaise");
       order = [id, ...order.filter((other) => other !== id)];
     } }) },
   });
   const process = {
-    windows: () => (separateSpaces && !options.allAXWindows ? order.slice(0, 1) : order).map(window),
+    windows: () => {
+      const listed = options.axIDs ?? (separateSpaces && !options.allAXWindows ? order.slice(0, 1) : order);
+      return listed.map(window);
+    },
     get attributes() { return attributes({ AXFocusedWindow: window(order[0]) }); },
   };
   const identity = (value) => value;
   const bridge = Object.assign((value) => value, {
     NSWorkspace: { sharedWorkspace: { frontmostApplication: { bundleIdentifier: bundle, processIdentifier: 42 } } },
     AXIsProcessTrustedWithOptions: () => true,
+    NSThread: { sleepForTimeInterval() {} },
     NSScreen: { screens: { count: 1 } },
     AXUIElementCreateApplication: () => process,
     _AXUIElementGetData: (element, data, kind) => {
@@ -111,6 +115,168 @@ test("one window stays in place and two alternate", () => {
   assert.equal(desktop([1])(), 1);
   const cycle = desktop([2, 1]);
   assert.deepEqual([cycle(), cycle()], [1, 2]);
+});
+
+function sharedFullScreenSpace(b) {
+  b.SLSCopyManagedDisplaySpaces = () => [{
+    "Display Identifier": "test", "Current Space": { ManagedSpaceID: 10 },
+    Spaces: [{ ManagedSpaceID: 10, type: 4 }, { ManagedSpaceID: 1, type: 0 }],
+  }];
+  b.SLSCopySpacesForWindows = (_conn, _mask, [id]) => [id === 20 ? 1 : 10];
+  const windows = b.CGWindowListCopyWindowInfo;
+  b.CGWindowListCopyWindowInfo = () => windows().map((row) => ({
+    ...row, kCGWindowIsOnscreen: row.kCGWindowNumber !== 20,
+    kCGWindowBounds: { Width: row.kCGWindowNumber === 10 ? 1200 : 800, Height: 600 },
+  }));
+}
+
+test("a visible standard window can share a Space with a larger full-screen window", () => {
+  let mainID;
+  const cycle = desktop([30, 10], [], true, [], undefined, {
+    allAXWindows: true, desktopID: 30, setup(b) {
+      sharedFullScreenSpace(b);
+      const raise = b.AXUIElementPerformAction;
+      const id = (element) => element.attributes.byName("AXWindowNumber").value();
+      b.AXUIElementSetAttributeValue = (element, attr) => {
+        if (attr === "AXMain") mainID = id(element);
+        return 0;
+      };
+      // Raising the host alone can succeed without transferring focus.
+      b.AXUIElementPerformAction = (element, action) =>
+        id(element) === 10 && mainID !== 10 ? 0 : raise(element, action);
+    },
+  });
+  assert.deepEqual([cycle(), cycle()], [10, 30]);
+});
+
+test("focus alone is insufficient when the companion still covers the host", () => {
+  const cycle = desktop([30, 10], [], true, [], undefined, {
+    allAXWindows: true, desktopID: 30, expected: "WINDOW_OBSCURED", setup(b) {
+      sharedFullScreenSpace(b);
+      const windows = b.CGWindowListCopyWindowInfo;
+      b.CGWindowListCopyWindowInfo = () => windows().sort((a, b) => b.kCGWindowNumber - a.kCGWindowNumber);
+    },
+  });
+  assert.equal(cycle(), 10);
+});
+
+function checkCompanionRestore(maximized, resets) {
+  let zoomed = maximized;
+  const writes = [];
+  const minimized = [];
+  const cycle = desktop([30, 10], minimized, true, [], undefined, {
+    bundle: "com.zdxlz.app", allAXWindows: true, desktopID: 30, setup(b) {
+      sharedFullScreenSpace(b);
+      const windows = b.CGWindowListCopyWindowInfo;
+      const bounds = (width) => ({ X: width === 1200 ? 0 : 200, Y: 33, Width: width, Height: 600 });
+      b.kCGWindowListOptionOnScreenOnly = 1;
+      b.CGWindowListCopyWindowInfo = (mode) => windows()
+        .map(row => ({ ...row, kCGWindowBounds: bounds(row.kCGWindowNumber === 10 || zoomed ? 1200 : 800), kCGWindowIsOnscreen: !minimized.includes(row.kCGWindowNumber) }))
+        .filter(row => mode !== 1 || row.kCGWindowIsOnscreen)
+        .sort((a, b) => b.kCGWindowNumber - a.kCGWindowNumber);
+      const read = b.AXUIElementCopyAttributeValue;
+      const raise = b.AXUIElementPerformAction;
+      const button = {};
+      b.CFEqual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+      b.AXUIElementCopyAttributeValue = (element, attr, out) => {
+        if (attr === "AXPosition" || attr === "AXSize") {
+          const fullSize = element.attributes.byName("AXWindowNumber").value() === 10 || zoomed;
+          out[0] = attr === "AXPosition" ? { x: fullSize ? 0 : 200, y: 33 } : { width: fullSize ? 1200 : 800, height: 600 };
+          return 0;
+        }
+        if (attr === "AXMinimizeButton" && element.attributes.byName("AXWindowNumber").value() === 30) {
+          out[0] = button;
+          return 0;
+        }
+        return read(element, attr, out);
+      };
+      b.AXUIElementSetAttributeValue = (element, attr, value) => {
+        assert.equal(element.attributes.byName("AXWindowNumber").value(), 30);
+        assert.deepEqual(value, attr === "AXPosition" ? { x: 0, y: 33 } : { width: 1200, height: 600 });
+        writes.push(attr);
+        if (attr === "AXSize") zoomed = true;
+        return 0;
+      };
+      b.AXUIElementPerformAction = (element, action) => {
+        if (element === button && action === "AXPress") {
+          minimized.push(30);
+          const host = b.AXUIElementCreateApplication().windows().find(w => w.attributes.byName("AXWindowNumber").value() === 10);
+          return raise(host, "AXRaise");
+        }
+        if (element.attributes.byName("AXWindowNumber").value() === 30) {
+          minimized.length = 0;
+          if (resets) zoomed = false;
+        }
+        return raise(element, action);
+      };
+    },
+  });
+  assert.equal(cycle(), 10);
+  assert.deepEqual(minimized, [30]);
+  assert.equal(cycle(), 30);
+  assert.deepEqual(minimized, []);
+  assert.equal(zoomed, maximized);
+  assert.deepEqual(writes, maximized && resets ? ["AXPosition", "AXSize"] : []);
+}
+
+test("量子密信 restores a maximized companion when raising it resets its bounds", () => {
+  checkCompanionRestore(true, true);
+});
+
+test("量子密信 leaves normal and already restored companions unchanged", () => {
+  checkCompanionRestore(false, false);
+  checkCompanionRestore(true, false);
+});
+
+test("sharing a full-screen Space does not admit panels or minimized windows", () => {
+  const cycle = desktop([10, 30, 99], [99], true, [], undefined, {
+    allAXWindows: true, subroles: { 30: "AXFloatingWindow" },
+    setup: sharedFullScreenSpace, expected: "ONLY_WINDOW",
+  });
+  assert.equal(cycle(), 10);
+});
+
+test("an unresolvable desktop entry cannot block a verified window sharing the full-screen Space", () => {
+  const probes = [];
+  const cycle = desktop([10, 20, 30], [], true, probes, undefined, {
+    ordinaryIDs: [20, 30], axIDs: [10, 30], setup(b) {
+      sharedFullScreenSpace(b);
+      b._AXUIElementCreateWithDataAndPid = (data) => {
+        probes.push(data.mutableBytes.index);
+        return null;
+      };
+    },
+  });
+  assert.deepEqual([cycle(), cycle()], [30, 10]);
+  assert.ok(probes.length <= 128, "a visible sibling should not wait for a full AX scan");
+});
+
+test("Raycast can return focus to the full-screen host behind its visible sibling", () => {
+  const cycle = desktop([10, 30], [], true, [], undefined, {
+    allAXWindows: true, desktopID: 30, setup(b) {
+      sharedFullScreenSpace(b);
+      const windows = b.CGWindowListCopyWindowInfo;
+      b.CGWindowListCopyWindowInfo = () => windows().sort((a, b) => b.kCGWindowNumber - a.kCGWindowNumber);
+      const ws = b.NSWorkspace.sharedWorkspace;
+      const app = ws.frontmostApplication;
+      ws.frontmostApplication = { bundleIdentifier: "com.raycast.macos", processIdentifier: 9 };
+      app.activateWithOptions = () => { ws.frontmostApplication = app; };
+      b.NSRunningApplication = { runningApplicationsWithBundleIdentifier: () => ({
+        count: 1, objectAtIndex: () => app,
+      }) };
+      b.NSDate = { dateWithTimeIntervalSinceNow: () => null };
+      b.NSRunLoop = { currentRunLoop: { runUntilDate() {} } };
+    },
+  });
+  assert.equal(cycle(), 30);
+});
+
+test("a resolvable desktop window still precedes a visible sibling in ID order", () => {
+  const cycle = desktop([10, 20, 30], [], true, [], undefined, {
+    ordinaryIDs: [20, 30], axIDs: [10, 30], setup: sharedFullScreenSpace,
+  });
+  assert.equal(cycle(), 20);
 });
 
 test("raises a full-screen window missing from the AX list without navigating intermediate Spaces", () => {

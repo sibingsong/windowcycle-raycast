@@ -258,9 +258,8 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
     if (windows.length < 2) return "SPACE_API_UNAVAILABLE";
   }
 
-  // Treat a native full-screen Space as one window from the selected app.
-  // Chromium can expose helper windows in that Space, so keep the largest
-  // normal-layer window there and reject smaller companions.
+  // The largest window identifies the full-screen host. Smaller windows
+  // may be Chromium helpers or independent standard windows.
   var largestByFullScreenSpace = {};
   if (!localOnly) windows.forEach(function(window) {
     window.spaceIDs.forEach(function(spaceID) {
@@ -293,7 +292,8 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
       var isLargest = fullScreenSpaceIDs.some(function(spaceID) {
         return largestByFullScreenSpace[spaceID] && largestByFullScreenSpace[spaceID].id === item.id;
       });
-      if (!isLargest) continue;
+      if (!isLargest && (!ax || !item.onscreen || item.transparent ||
+          axValue(ax.object, "AXFullScreen") !== false)) continue;
       item.spaceID = fullScreenSpaceIDs[0];
       item.displayID = spaceInfo[String(item.spaceID)].displayID;
     } else {
@@ -323,22 +323,52 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
 
   var focusedIndex = candidates.findIndex(function(item) { return item.id === focusedID; });
   if (focusedIndex < 0) return "AMBIGUOUS_FOCUS";
-  if (candidates.length === 1) return "ONLY_WINDOW";
   var candidateIDs = {};
   candidates.forEach(function(item) { candidateIDs[item.id] = true; });
+  var sourceWindow = candidates[focusedIndex];
+  // 量子密信 pins its ordinary companion above the native full-screen
+  // host. AXRaise on the host changes focus but cannot uncover it.
+  function pinnedPair() {
+    if (bundleID !== "com.zdxlz.app" || localOnly || !sourceWindow.onscreen) return null;
+    var space = spaceInfo[sourceWindow.spaceID];
+    if (!space.current || space.type !== 4) return null;
+    var pair = windows.filter(function(item) {
+      return item.spaceIDs.length === 1 && item.spaceIDs[0] === space.id &&
+        !item.transparent && axByWindowID[item.id];
+    });
+    if (pair.length !== 2 || pair.indexOf(sourceWindow) < 0) return null;
+    if (candidates.some(function(item) {
+      return pair.indexOf(item) < 0 && (item.axObject || spaceInfo[item.spaceID].type === 4);
+    })) return null;
+    var host = pair.find(function(item) {
+      return item.onscreen && item.axObject && axValue(item.axObject, "AXFullScreen") === true;
+    });
+    if (!host) return null;
+    var companion = host === pair[0] ? pair[1] : pair[0];
+    var ax = axByWindowID[companion.id];
+    if (axValue(ax.object, "AXFullScreen") !== false || ax.minimized === companion.onscreen) return null;
+    return {host: host, companion: companion, element: ax.object, minimized: ax.minimized};
+  }
+  var pinned = pinnedPair();
+  if (!pinned && candidates.length === 1) return "ONLY_WINDOW";
+  if (pinned) candidateIDs[pinned.companion.id] = true;
+  var fullScreenSiblings = candidates.filter(function(item) {
+    return !localOnly && item.id !== focusedID && item.spaceID === sourceWindow.spaceID &&
+      spaceInfo[item.spaceID].type === 4 && item.axObject && item.onscreen && !item.transparent;
+  });
 
-  function frontWindowID() {
+  function visibleCandidates() {
     var onScreenInfos = cgArray(
       $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, $.kCGNullWindowID),
     );
-    for (var v = 0; v < onScreenInfos.length; v++) {
-      var visibleID = Number(onScreenInfos[v].kCGWindowNumber);
-      if (Number(onScreenInfos[v].kCGWindowOwnerPID) === pid &&
-          Number(onScreenInfos[v].kCGWindowLayer) === 0 && candidateIDs[visibleID]) {
-        return visibleID;
-      }
-    }
-    return null;
+    return onScreenInfos.filter(function(row) {
+      return Number(row.kCGWindowOwnerPID) === pid && Number(row.kCGWindowLayer) === 0 &&
+        candidateIDs[Number(row.kCGWindowNumber)];
+    });
+  }
+  function frontWindowID() {
+    var front = visibleCandidates()[0];
+    return front ? Number(front.kCGWindowNumber) : null;
   }
 
   if (needsForegroundRecovery) {
@@ -346,15 +376,19 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
     // Recover only when the intended app already owns a visible standard
     // window on its display's current Space and Raycast still owns focus.
     if (!isRaycastFrontmost()) return "APP_CHANGED";
-    var sourceWindow = candidates[focusedIndex];
     var sourceDisplay = !localOnly && displaySpaces.find(function(display) {
       return String(display["Display Identifier"]) === sourceWindow.displayID;
     });
     if (!localOnly && (!sourceDisplay ||
         Number(sourceDisplay["Current Space"].ManagedSpaceID) !== sourceWindow.spaceID)) return "APP_CHANGED";
     if (!trusted()) return "ACCESS_DENIED";
+    var frontID = frontWindowID();
+    // A smaller standard window can remain above the focused full-screen host.
+    if (frontID !== sourceWindow.id && !fullScreenSiblings.some(function(item) {
+      return item.id === frontID;
+    })) return "APP_CHANGED";
     if (!sourceWindow.axObject || !sourceWindow.onscreen || !sourceStillFocused() ||
-        frontWindowID() !== sourceWindow.id || !isRaycastFrontmost()) return "APP_CHANGED";
+        !isRaycastFrontmost()) return "APP_CHANGED";
     targetRunningApplication.activateWithOptions(0);
     var activationDeadline = Date.now() + 1200;
     while (Date.now() < activationDeadline) {
@@ -367,17 +401,105 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
     needsForegroundRecovery = false;
   }
 
+  function sameFrame(a, b) {
+    return a && b && a.Width > 0 && a.Height > 0 && ["X", "Y", "Width", "Height"].every(function(key) {
+      return Number.isFinite(a[key]) && a[key] === b[key];
+    });
+  }
+
+  function togglePinnedCompanion(pair) {
+    var element = pair.element;
+    var current = standardWindow(element);
+    if (!current || current.minimized !== pair.minimized || windowID(element) !== pair.companion.id ||
+        windowID(pair.host.axObject) !== pair.host.id) return "WINDOW_REFERENCE_FAILED";
+    var expected = pair.minimized ? pair.companion.id : pair.host.id;
+    // The minimized CG window retains its pre-minimize frame. AXRaise
+    // can reset a zoomed companion to its ordinary size.
+    var restoreZoom = pair.minimized && sameFrame(pair.companion.bounds, pair.host.bounds);
+    var hostPosition = Ref();
+    var hostSize = Ref();
+    if (restoreZoom) {
+      // Reuse native AX values. Pressing AXZoomButton would animate from
+      // the app's default size after the Dock has already restored it.
+      if ($.AXUIElementCopyAttributeValue(pair.host.axObject, $("AXPosition"), hostPosition) !== 0 ||
+          $.AXUIElementCopyAttributeValue(pair.host.axObject, $("AXSize"), hostSize) !== 0 ||
+          !hostPosition[0] || !hostSize[0]) return "ZOOM_FAILED";
+    }
+    var matchingFrames = 0;
+    var button = Ref();
+    if (!pair.minimized && ($.AXUIElementCopyAttributeValue(element, $("AXMinimizeButton"), button) !== 0 ||
+        !button[0])) return "WINDOW_OBSCURED";
+    if (!trusted()) return "ACCESS_DENIED";
+    if (!isTargetFrontmost() || !sourceStillFocused() ||
+        frontWindowID() !== (pair.minimized ? pair.host.id : pair.companion.id)) return "APP_CHANGED";
+    // Setting AXMinimized can report success without hiding the window.
+    var result = pair.minimized ? $.AXUIElementPerformAction(element, $("AXRaise")) :
+      $.AXUIElementPerformAction(ObjC.castRefToObject(button[0]), $("AXPress"));
+    if (result !== 0) return "FOCUS_FAILED";
+    if (restoreZoom) {
+      // AX already reports the app's reset while the window server may
+      // still show the last frame of the Dock animation. Don't wait for CG.
+      var position = Ref();
+      var size = Ref();
+      if ($.AXUIElementCopyAttributeValue(element, $("AXPosition"), position) !== 0 || !position[0] ||
+          $.AXUIElementCopyAttributeValue(element, $("AXSize"), size) !== 0 || !size[0]) return "ZOOM_FAILED";
+      var origin = ObjC.castRefToObject(hostPosition[0]);
+      var dimensions = ObjC.castRefToObject(hostSize[0]);
+      if (!$.CFEqual(ObjC.castRefToObject(position[0]), origin) ||
+          !$.CFEqual(ObjC.castRefToObject(size[0]), dimensions)) {
+        if (!trusted()) return "ACCESS_DENIED";
+        if (!isTargetFrontmost() || windowID(element) !== expected) return "APP_CHANGED";
+        if ($.AXUIElementSetAttributeValue(element, $("AXPosition"), origin) !== 0 ||
+            $.AXUIElementSetAttributeValue(element, $("AXSize"), dimensions) !== 0) {
+          return "ZOOM_FAILED";
+        }
+      }
+    }
+    for (var attempt = 0; attempt < 23; attempt++) {
+      if (!isTargetFrontmost()) return "APP_CHANGED";
+      var focus = Ref();
+      if ($.AXUIElementCopyAttributeValue(appElement, $("AXFocusedWindow"), focus) === 0 && focus[0] &&
+          windowID(ObjC.castRefToObject(focus[0])) === expected && axValue(element, "AXMinimized") === !pair.minimized) {
+        var visible = visibleCandidates();
+        if (visible.length && Number(visible[0].kCGWindowNumber) === expected) {
+          if (!pair.minimized) {
+            if (!visible.some(function(row) { return Number(row.kCGWindowNumber) === pair.companion.id; })) return "OK";
+          } else if (!restoreZoom) {
+            return "OK";
+          } else if (sameFrame(visible[0].kCGWindowBounds, pair.companion.bounds)) {
+            // The first visible frame may precede the app's size reset.
+            if (++matchingFrames >= 2) return "OK";
+          } else {
+            matchingFrames = 0;
+          }
+        }
+      }
+      $.NSThread.sleepForTimeInterval(0.08);
+    }
+    return restoreZoom ? "ZOOM_FAILED" : "FOCUS_FAILED";
+  }
+  if (pinned) return togglePinnedCompanion(pinned);
+
   // All provisional candidates share one lookup budget. A confirmed panel
   // or minimized window must not prevent cycling to the next standard window.
   var lookupDeadline = Date.now() + 4000;
   try {
+    var unresolvedDesktop = false;
     for (var offset = 1; offset < candidates.length; offset++) {
       var target = candidates[(focusedIndex + offset) % candidates.length];
+      // A stale desktop entry may precede a visible sibling. Once lookup
+      // fails, never cross Spaces or infer another window's identity.
+      if (unresolvedDesktop && (!target.axObject || !target.onscreen ||
+          target.spaceID !== candidates[focusedIndex].spaceID)) continue;
       var status = tryTarget(target);
+      if (status === "UNRESOLVED_DESKTOP") {
+        unresolvedDesktop = true;
+        continue;
+      }
       if (status !== "INELIGIBLE") return status;
       delete candidateIDs[target.id];
     }
-    return "ONLY_WINDOW";
+    return unresolvedDesktop ? "WINDOW_REFERENCE_FAILED" : "ONLY_WINDOW";
   } catch (e) { return "FOCUS_FAILED"; }
 
   function tryTarget(target) {
@@ -473,6 +595,12 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
         else if (match) targetElement = match.object;
       }
       if (rejectedTarget) return "INELIGIBLE";
+      // A missing desktop reference can consume the entire four-second
+      // search. Keep the hint, low indices and refresh when a verified
+      // sibling is already available in the current full-screen Space.
+      if (!targetElement && spaceInfo[targetSpace].type === 0 && fullScreenSiblings.length) {
+        return "UNRESOLVED_DESKTOP";
+      }
       if (!targetElement && Date.now() < lookupDeadline) {
         var contextIndices = [];
         function rememberElementIndex(element) {
@@ -519,7 +647,7 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
         tryIndex(elementIndex);
       }
       if (rejectedTarget) return "INELIGIBLE";
-      if (!targetElement) return "WINDOW_REFERENCE_FAILED";
+      if (!targetElement) return spaceInfo[targetSpace].type === 0 ? "UNRESOLVED_DESKTOP" : "WINDOW_REFERENCE_FAILED";
     }
 
     if (!trusted()) return "ACCESS_DENIED";
@@ -527,32 +655,41 @@ function switchWindow(bundleID, cachedWindowIndex, trusted) {
     var verified = standardWindow(targetElement);
     if (!verified || verified.minimized || windowID(targetElement) !== target.id)
       return "WINDOW_REFERENCE_FAILED";
-    if (localOnly) {
+    function targetVisible() {
       var visible = cgArray($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, $.kCGNullWindowID));
-      if (!visible.some(function(row) {
+      return visible.some(function(row) {
         return Number(row.kCGWindowOwnerPID) === pid && Number(row.kCGWindowNumber) === target.id &&
           Number(row.kCGWindowLayer) === 0 && Boolean(row.kCGWindowIsOnscreen);
-      }) || axValue(targetElement, "AXFullScreen") !== false) return "SPACE_API_UNAVAILABLE";
+      });
+    }
+    if (localOnly || unresolvedDesktop) {
+      if (!targetVisible()) return localOnly ? "SPACE_API_UNAVAILABLE" : "WINDOW_REFERENCE_FAILED";
+      if (localOnly && axValue(targetElement, "AXFullScreen") !== false) return "SPACE_API_UNAVAILABLE";
     }
     if (!isTargetFrontmost()) return "APP_CHANGED";
-    if (!sameSpace) {
+    // Raising a full-screen host alone may leave focus on its smaller sibling.
+    var sharedFullScreen = sameSpace && !localOnly && spaceInfo[targetSpace].type === 4;
+    if (!sameSpace || sharedFullScreen) {
       $.AXUIElementSetAttributeValue(targetElement, $("AXMain"), $.kCFBooleanTrue);
       if (!isTargetFrontmost()) return "APP_CHANGED";
     }
     if ($.AXUIElementPerformAction(targetElement, $("AXRaise")) !== 0) return "FOCUS_FAILED";
 
-    // Confirm both AX focus and server visibility for the exact target ID.
+    // An on-screen window can be completely covered by a pinned sibling.
+    var obscured = false;
     for (var attempt = 0; attempt < 23; attempt++) {
       if (!isTargetFrontmost()) return "APP_CHANGED";
       var focusedAgainOut = Ref();
       if ($.AXUIElementCopyAttributeValue(appElement, $("AXFocusedWindow"), focusedAgainOut) === 0 && focusedAgainOut[0]) {
-        if (windowID(ObjC.castRefToObject(focusedAgainOut[0])) === target.id && frontWindowID() === target.id) {
-          return targetElementIndex > 1024 ? "OK:" + targetElementIndex : "OK";
+        if (windowID(ObjC.castRefToObject(focusedAgainOut[0])) === target.id) {
+          var frontID = frontWindowID();
+          if (frontID === target.id) return targetElementIndex > 1024 ? "OK:" + targetElementIndex : "OK";
+          obscured = sharedFullScreen && frontID === activeWindow.id;
         }
       }
       $.NSThread.sleepForTimeInterval(0.08);
     }
-    return "FOCUS_FAILED";
+    return obscured ? "WINDOW_OBSCURED" : "FOCUS_FAILED";
   }
 }
 `;
@@ -608,6 +745,8 @@ export async function cycleWindows(): Promise<void> {
       WINDOW_REFERENCE_FAILED: "Cannot verify the window. Switch to it manually once, then retry",
       CROSS_DISPLAY_UNSUPPORTED: "Switching requires windows on the same display",
       FOCUS_FAILED: "Could not confirm focus on the target window",
+      WINDOW_OBSCURED: "Another window stays on top. Exit full screen and retry",
+      ZOOM_FAILED: "Window restored. Use the green button to maximize it",
     };
     await showHUD(messages[result] ?? "Window switching failed. Try again");
   } catch (error) {

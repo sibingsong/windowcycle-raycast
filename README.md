@@ -2,7 +2,9 @@
 
 Press one hotkey to switch directly to the next window of the current app, even when its windows are full screen in separate macOS Spaces on the same display.
 
-With two Chrome windows, you can switch from a regular window to an Incognito window and back. With three windows, each press advances one step through **A → B → C → A**. WindowCycle skips minimized windows and keeps each window in its original Space.
+With two Chrome windows, you can switch from a regular window to an Incognito window and back. With three windows, each press advances one step through **A → B → C → A**. WindowCycle keeps each window in its original Space and normally skips minimized windows.
+
+**量子密信** can pin an ordinary window over its full-screen main window. With this pair, the hotkey minimizes the ordinary window to reveal the main window and restores it on the next press. If the companion previously filled the host, WindowCycle restores its maximized size. This also restores a manually minimized companion in the same layout.
 
 ## Set up Cycle App Windows
 
